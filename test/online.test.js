@@ -47,6 +47,24 @@ test('resigning during the opponent\'s turn loses the game', async () => {
     both(clients, client => assert.match(client.text('#modal-score'), /^白棋/));
 });
 
+test('an area removal that ends the turn does so on both sides', async () => {
+    const clients = await startQuiet();
+    const { black, white } = clients;
+    black.clickBoard(4, 4);
+    await inSync(clients);
+    deal(clients, WHITE, 'dust_stone_large');
+    await white.useSkill('dust_stone_large', [3, 3]);
+    await waitFor(() => black.get('currentPlayer') === BLACK);
+    await inSync(clients);
+    both(clients, client => {
+        assert.equal(client.stone(4, 4), 0);
+        assert.equal(client.get('currentPlayer'), BLACK);
+    });
+    black.clickBoard(4, 4); // Black can go on at once
+    await inSync(clients);
+    assert.equal(white.stone(4, 4), BLACK);
+});
+
 test('a rematch needs both players and starts from scratch', async () => {
     const clients = await startQuiet();
     const { black, white } = clients;

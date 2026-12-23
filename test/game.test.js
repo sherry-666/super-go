@@ -176,6 +176,22 @@ describe('skills', () => {
         assert.deepEqual(game.get('captures'), { 1: 2, 2: 4 });
     });
 
+    for (const [skill, endsTurn] of [
+        ['dust_stone', false],
+        ['dust_stone_medium', true],
+        ['dust_stone_large', true],
+        ['dust_stone_giant', true],
+        ['dust_stone_annihilation', false],
+    ]) {
+        test(`${skill} ${endsTurn ? 'ends the turn' : 'leaves you your move'}`, async () => {
+            game.setBoard(['O']);
+            game.give(BLACK, skill);
+            await game.useSkill(skill, [0, 0]);
+            assert.equal(game.stone(0, 0), 0);
+            assert.equal(game.get('currentPlayer'), endsTurn ? WHITE : BLACK);
+        });
+    }
+
     test('taking back your own stone makes no prisoner', async () => {
         game.setBoard(['X']);
         game.give(BLACK, 'yoink');
