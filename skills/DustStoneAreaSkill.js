@@ -13,9 +13,11 @@ class DustStoneAreaSkill extends BaseSkill {
     }
 
     applyEffect(step, targetX, targetY, selectionHistory, manager) {
+        const before = cloneBoard(board);
         const removed = destroyStones(this.getAffectedCells(targetX, targetY));
+        const duration = playDustStorm(targetX, targetY, this.size, stonesGoneSince(before));
         drawBoard();
-        manager.highlightCells(removed, HighlightStyle.REMOVED);
+        manager.highlightCells(removed, HighlightStyle.REMOVED, duration);
     }
 
     getAffectedCells(x, y, step, selectionHistory) {

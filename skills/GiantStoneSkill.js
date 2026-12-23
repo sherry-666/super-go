@@ -17,17 +17,23 @@ class GiantStoneSkill extends BaseSkill {
         return this.fitsOnBoard(x, y) && !squareCells(x, y, 2).some(c => isSquatter(c.x, c.y));
     }
 
+    /** Hooks for visual effects. `before` is the board as it was. */
+    animateLanding(cells, color, before) {}
+    animateBreak(cells, color) {}
+
     async applyEffect(step, targetX, targetY, selectionHistory, manager) {
         const p = currentPlayer;
         const cells = squareCells(targetX, targetY, 2);
         const effects = manager.activeEffects;
 
+        const before = cloneBoard(board);
         const crushed = crushInto(cells, p);
         if (this.isImmortal) {
             cells.forEach(({ x, y }) => effects.squatters.push({ x, y, color: p }));
         }
         effects.giantStones.push({ x: targetX, y: targetY, color: p, isSquatter: this.isImmortal });
         captureAround(cells, p);
+        this.animateLanding(cells, p, before);
 
         playSkillSound('impact'); // loud crush
         const gameBoard = board;
@@ -39,7 +45,10 @@ class GiantStoneSkill extends BaseSkill {
         const { x, y } = cells[0];
         if (board[x][y] === p) {
             const group = getGroup(x, y);
-            if (group.liberties.length === 0 && !group.hasSquatter) destroyStones(cells);
+            if (group.liberties.length === 0 && !group.hasSquatter) {
+                destroyStones(cells);
+                this.animateBreak(cells, p);
+            }
         }
 
         drawBoard();

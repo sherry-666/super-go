@@ -475,3 +475,74 @@ describe('every skill is fully integrated', () => {
         fs.readdirSync(path.join(root, 'skills')).forEach(file => assert.ok(html.includes(`"skills/${file}"`), file));
     });
 });
+
+describe('visual effects', () => {
+    const runningEffects = () => game.get('visualEffects.length');
+    /** Lets every running effect reach its end and draws the frame after it. */
+    const finishEffects = () => game.run('visualEffects.forEach(effect => { effect.start -= 10000; }); drawBoard()');
+
+    for (const [skill, ...targets] of [
+        ['dust_stone', [1, 1]],
+        ['dust_stone_medium', [0, 0]],
+        ['dust_stone_large', [0, 0]],
+        ['dust_stone_giant', [0, 0]],
+        ['dust_stone_annihilation', [0, 0]],
+        ['penta_kill', [2, 1], [8, 8], [8, 6], [8, 4], [6, 8]],
+        ['coming_through', [1, 1]],
+    ]) {
+        test(`${skill} shows one without holding up the game`, async () => {
+            game.setBoard(['. X .', 'X O .', '. X .']);
+            game.give(BLACK, skill);
+            await game.useSkill(skill, ...targets);
+            assert.notEqual(game.stone(1, 1), WHITE); // The board doesn't wait for the show
+            assert.ok(runningEffects() > 0);
+            game.run('[0, 0.5, 1].forEach(p => visualEffects.forEach(effect => effect.draw(p)))');
+            finishEffects();
+            assert.equal(runningEffects(), 0);
+        });
+    }
+
+    test('a stone stays hidden until it has landed', async () => {
+        game.give(BLACK, 'coming_through');
+        await game.useSkill('coming_through', [2, 2]);
+        assert.deepEqual(game.get('[...updateVisualEffects()]').sort(), ['2,2', '2,3', '3,2', '3,3']);
+        finishEffects();
+        assert.deepEqual(game.get('[...updateVisualEffects()]'), []);
+    });
+
+    test('the empty skill panel only disappears once the effect is over', async () => {
+        const isPanelShown = () => game.$('.skill-panel').style.display !== 'none';
+        game.give(BLACK, 'dust_stone_large');
+        await game.useSkill('dust_stone_large', [0, 0]);
+        assert.ok(isPanelShown());
+        finishEffects(); // Drawn by something else than the animation loop, e.g. a mouse move
+        await waitFor(() => !isPanelShown());
+    });
+
+    test('a giant stone without liberties breaks', async () => {
+        game.setBoard(['. . X', '. . X', 'X X .']);
+        game.run('currentPlayer = WHITE');
+        game.give(WHITE, 'coming_through');
+        await game.useSkill('coming_through', [0, 0]);
+        assert.equal(game.stone(0, 0), 0);
+        finishEffects();
+        assert.equal(runningEffects(), 0);
+    });
+
+    test('a new game starts without leftovers', async () => {
+        game.give(BLACK, 'dust_stone_giant');
+        await game.useSkill('dust_stone_giant', [0, 0]);
+        game.startLocalGame();
+        assert.equal(runningEffects(), 0);
+    });
+
+    test('nothing flashes or shakes for players who prefer reduced motion', () => {
+        game.run(`
+            window.matchMedia = () => ({ matches: true });
+            canvas.parentElement.animate = () => { throw new Error('The board was shaken'); };
+            shakeBoard(10);
+            flashBoard('#fff');
+        `);
+        assert.equal(runningEffects(), 0);
+    });
+});

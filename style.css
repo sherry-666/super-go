@@ -1215,6 +1215,10 @@ canvas {
     transform: translate(-50%, -50%) scale(1);
 }
 
+.skill-popup.aside {
+    top: 12%;
+}
+
 .skill-popup.trigger {
     border-color: #ff3c3c;
     box-shadow: 0 0 50px rgba(255, 60, 60, 0.3);

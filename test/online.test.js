@@ -47,6 +47,15 @@ test('resigning during the opponent\'s turn loses the game', async () => {
     both(clients, client => assert.match(client.text('#modal-score'), /^白棋/));
 });
 
+test('the opponent sees the visual effect of a skill too', async () => {
+    const clients = await startQuiet();
+    const { black, white } = clients;
+    deal(clients, BLACK, 'coming_through');
+    await black.useSkill('coming_through', [2, 2]);
+    await waitFor(() => white.get('visualEffects.length') > 0);
+    await inSync(clients);
+});
+
 test('an area removal that ends the turn does so on both sides', async () => {
     const clients = await startQuiet();
     const { black, white } = clients;

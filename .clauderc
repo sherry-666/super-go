@@ -11,6 +11,8 @@ When adding a NEW skill to the Super Go project, you MUST follow these 6 steps t
 
 Never write to `board` or `captures` directly in a skill. Use the functions in `rules.js` (`placeStone`, `removeStone`, `destroyStones`, `swapCells`, ...): they keep Squatters immune, trap stones in sync and prisoner counts correct. For common shapes, extend `DustStoneAreaSkill`, `MultiPlacementSkill` or `GiantStoneSkill`.
 
+Visual effects live in `effects.js` and are started from a skill's `applyEffect()`, which runs for both players online. Never wait for an effect, and show the effect of a secret skill to its caster only.
+
 Run `npm test` afterwards: it checks these steps for every registered skill and plays random online games to verify that both players stay in sync.
 
 FAILURE TO COMPLY WITH ALL 6 STEPS WILL RESULT IN A BROKEN UI FOR THE NEW SKILL.

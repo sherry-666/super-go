@@ -49,19 +49,20 @@ class SkillManager {
         this.registerSkill(new AdhdSkill());
     }
 
-    addTransientHighlight(x, y, style, durationMs = 2500) {
+    addTransientHighlight(x, y, style, durationMs = 2500, delayMs = 0) {
         const id = Date.now() + Math.random();
-        this.transientHighlights.push({ id, x, y, style });
+        this.transientHighlights.push({ id, x, y, style, showFrom: performance.now() + delayMs });
         
         // Remove after duration
         setTimeout(() => {
             this.transientHighlights = this.transientHighlights.filter(h => h.id !== id);
             if (typeof drawBoard === 'function') drawBoard();
-        }, durationMs);
+        }, delayMs + durationMs);
     }
 
-    highlightCells(cells, style) {
-        cells.forEach(({ x, y }) => this.addTransientHighlight(x, y, style));
+    /** `delayMs` keeps the rings from showing before a visual effect has run its course. */
+    highlightCells(cells, style, delayMs = 0) {
+        cells.forEach(({ x, y }) => this.addTransientHighlight(x, y, style, undefined, delayMs));
     }
 
     registerSkill(skill) {

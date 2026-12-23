@@ -599,6 +599,7 @@ function initGame(onlineIsTestMode = null, onlineFirstDrawAt = null) {
     document.querySelector('.controls').style.display = 'flex';
     document.getElementById('btn-return-lobby').classList.remove('hidden');
     skillManager.resetAll();
+    clearVisualEffects();
     const testActions = document.getElementById('test-mode-actions');
 
     // Check Test Mode (Online uses server truth, Local uses toggle)
@@ -653,9 +654,10 @@ function animate() {
     const isTargeting = skillManager && skillManager.activeSkill;
     
     // We only redraw everything if there's movement to show
-    if (hasActiveFogs || isTargeting) {
+    if (hasActiveFogs || isTargeting || visualEffects.length > 0) {
         drawBoard();
     }
+    if (isSkillPanelOutdated && visualEffects.length === 0) updateSkillUI();
 }
 
 // ====================== Drawing ======================
@@ -726,8 +728,14 @@ function drawBoard() {
 
     const highlightStyle = skillManager.getHighlightStyle();
 
+    drawVisualEffects(true);
+
     // Track which cells to skip drawing normal stones because they are part of a giant stone
     const skipDrawing = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(false));
+
+    // Stones that are still on their way down in a skill's effect
+    const hiddenCells = updateVisualEffects();
+    const isHidden = (x, y) => hiddenCells.has(`${x},${y}`);
 
     if (skillManager && skillManager.activeEffects.giantStones) {
         skillManager.activeEffects.giantStones = skillManager.activeEffects.giantStones.filter(gs => {
@@ -744,7 +752,7 @@ function drawBoard() {
                 skipDrawing[gs.x+1][gs.y+1] = true;
                 
                 // Draw the giant stone itself
-                drawGiantStone(gs.x, gs.y, gs.color, gs.isSquatter);
+                if (!isHidden(gs.x, gs.y)) drawGiantStone(gs.x, gs.y, gs.color, gs.isSquatter);
                 return true; // Keep it
             }
             return false; // Remove it, it was broken or captured
@@ -794,7 +802,7 @@ function drawBoard() {
         for (let j = 0; j < BOARD_SIZE; j++) {
             const stone = board[i][j];
             if (stone !== EMPTY) {
-                if (!skipDrawing[i][j]) {
+                if (!skipDrawing[i][j] && !isHidden(i, j)) {
                     drawStone(i, j, stone);
                 }
                 
@@ -886,6 +894,9 @@ function drawBoard() {
         }
     }
 
+    // Below the fog, so an effect can't give away what the fog hides
+    drawVisualEffects(false);
+
     // Draw Blindfold Fogs
     if (skillManager.activeEffects.blindfolds) {
         skillManager.activeEffects.blindfolds.forEach(fog => {
@@ -898,7 +909,7 @@ function drawBoard() {
     }
 
     // Draw last move marker (AFTER fog, so it remains visible)
-    if (lastMove && (gamePhase === 'playing' || gamePhase === 'drawing')) {
+    if (lastMove && !isHidden(lastMove.x, lastMove.y) && (gamePhase === 'playing' || gamePhase === 'drawing')) {
         drawLastMoveMarker(lastMove.x, lastMove.y);
     }
 
@@ -931,7 +942,7 @@ function drawBoard() {
     // Draw persistent transient highlights (e.g. recent skill impacts)
     if (skillManager.transientHighlights) {
         skillManager.transientHighlights.forEach(h => {
-            drawSkillHighlight(h.x, h.y, h.style);
+            if (performance.now() >= h.showFrom) drawSkillHighlight(h.x, h.y, h.style);
         });
     }
 }
@@ -1229,10 +1240,11 @@ function drawSkillHighlight(x, y, style) {
 }
 
 function drawStone(x, y, color) {
-    const cx = padding + x * cellSize;
-    const cy = padding + y * cellSize;
-    const radius = cellSize * 0.45;
+    paintStone(padding + x * cellSize, padding + y * cellSize, cellSize * 0.45, color);
+}
 
+/** Draws a stone anywhere on the canvas, in pixels. */
+function paintStone(cx, cy, radius, color) {
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
     
@@ -1733,11 +1745,20 @@ canvas.addEventListener('mouseleave', () => {
     }
 });
 
+/** One audio context for all sounds: browsers only allow a few of them. Null if there is no audio. */
+function getAudioContext() {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return null;
+    sharedAudioContext ??= new AudioContext();
+    if (sharedAudioContext.state !== 'running') sharedAudioContext.resume(); // e.g. after the phone was locked
+    return sharedAudioContext;
+}
+let sharedAudioContext = null;
+
 function playStoneSound() {
     try {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
-        const audioCtx = new AudioContext();
+        const audioCtx = getAudioContext();
+        if (!audioCtx) return;
         
         // 1. Initial "click/snap" (High frequency)
         const snapOsc = audioCtx.createOscillator();
@@ -1776,9 +1797,8 @@ function playStoneSound() {
 
 function playDisallowSound() {
     try {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
-        const audioCtx = new AudioContext();
+        const audioCtx = getAudioContext();
+        if (!audioCtx) return;
         const oscillator = audioCtx.createOscillator();
         const gainNode = audioCtx.createGain();
         
@@ -1797,14 +1817,38 @@ function playDisallowSound() {
     }
 }
 
-function playSkillSound(type = 'impact') {
+/** White noise through a filter that glides through `frequencies`, fading out. */
+function playNoise(audioCtx, destination, start, seconds, filterType, frequencies, volume) {
+    const buffer = audioCtx.createBuffer(1, audioCtx.sampleRate * seconds, audioCtx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(frequencies[0], start);
+    frequencies.slice(1).forEach((frequency, i) => {
+        filter.frequency.exponentialRampToValueAtTime(frequency, start + seconds * (i + 1) / (frequencies.length - 1));
+    });
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.exponentialRampToValueAtTime(0.01, start + seconds);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(destination);
+    source.start(start);
+}
+
+/** Plays a sound, `delay` ms from now. */
+function playSkillSound(type = 'impact', delay = 0) {
     try {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
-        const audioCtx = new AudioContext();
+        const audioCtx = getAudioContext();
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime + delay / 1000;
         
         const masterGain = audioCtx.createGain();
-        masterGain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        masterGain.gain.setValueAtTime(0.2, now);
         masterGain.connect(audioCtx.destination);
 
         if (type === 'shimmer') {
@@ -1813,47 +1857,64 @@ function playSkillSound(type = 'impact') {
                 const osc = audioCtx.createOscillator();
                 const gain = audioCtx.createGain();
                 osc.type = 'sine';
-                osc.frequency.setValueAtTime(1200 + i * 400, audioCtx.currentTime);
-                osc.frequency.exponentialRampToValueAtTime(800 + i * 200, audioCtx.currentTime + 0.3);
+                osc.frequency.setValueAtTime(1200 + i * 400, now);
+                osc.frequency.exponentialRampToValueAtTime(800 + i * 200, now + 0.3);
                 
-                gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.4);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
                 
                 osc.connect(gain);
                 gain.connect(masterGain);
-                osc.start(audioCtx.currentTime + i * 0.05);
-                osc.stop(audioCtx.currentTime + 0.4 + i * 0.05);
+                osc.start(now + i * 0.05);
+                osc.stop(now + 0.4 + i * 0.05);
             }
         } else if (type === 'impact') {
             // Option B: Impact (Powerful Thump)
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             osc.type = 'triangle';
-            osc.frequency.setValueAtTime(200, audioCtx.currentTime);
-            osc.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.2);
+            osc.frequency.setValueAtTime(200, now);
+            osc.frequency.exponentialRampToValueAtTime(40, now + 0.2);
             
-            gain.gain.setValueAtTime(0.4, audioCtx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+            gain.gain.setValueAtTime(0.4, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
             
             osc.connect(gain);
             gain.connect(masterGain);
-            osc.start();
-            osc.stop(audioCtx.currentTime + 0.3);
+            osc.start(now);
+            osc.stop(now + 0.3);
         } else if (type === 'energy') {
             // Option C: Energy (Rising Charge)
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             osc.type = 'sawtooth';
-            osc.frequency.setValueAtTime(100, audioCtx.currentTime);
-            osc.frequency.exponentialRampToValueAtTime(1000, audioCtx.currentTime + 0.25);
+            osc.frequency.setValueAtTime(100, now);
+            osc.frequency.exponentialRampToValueAtTime(1000, now + 0.25);
             
-            gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+            gain.gain.setValueAtTime(0.15, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
             
             osc.connect(gain);
             gain.connect(masterGain);
-            osc.start();
-            osc.stop(audioCtx.currentTime + 0.3);
+            osc.start(now);
+            osc.stop(now + 0.3);
+        } else if (type === 'boom') {
+            // Explosion: a deep drop under a burst of low noise
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(130, now);
+            osc.frequency.exponentialRampToValueAtTime(30, now + 0.45);
+            gain.gain.setValueAtTime(1.6, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+            osc.connect(gain);
+            gain.connect(masterGain);
+            osc.start(now);
+            osc.stop(now + 0.5);
+            playNoise(audioCtx, masterGain, now, 0.5, 'lowpass', [1800, 120], 1.2);
+        } else if (type === 'whoosh') {
+            // Whirlwind: noise sweeping up and down again
+            playNoise(audioCtx, masterGain, now, 1.1, 'bandpass', [250, 1500, 300], 1.4);
         }
     } catch (e) {
         console.log('Skill sound failed', e);
@@ -1865,6 +1926,7 @@ function showSkillPopup(text, isTrigger = false) {
     if (!popup) return;
 
     popup.textContent = text;
+    popup.classList.toggle('aside', visualEffects.length > 0); // Don't cover the show
     popup.classList.remove('trigger');
     if (isTrigger) popup.classList.add('trigger');
     
@@ -2064,6 +2126,8 @@ const stepMsgs = {
     the_squatter: ['skillTheSquatterStep1'],
 };
 
+let isSkillPanelOutdated = false;
+
 function updateSkillUI() {
     const handEl = document.getElementById('skill-hand');
     const emptyEl = document.getElementById('skill-hand-empty');
@@ -2094,7 +2158,9 @@ function updateSkillUI() {
         testActions.classList.remove('hidden');
     }
     
-    if (panelEl) {
+    // Showing or hiding the panel moves the board. In the middle of an effect that has to wait.
+    isSkillPanelOutdated = visualEffects.length > 0;
+    if (panelEl && !isSkillPanelOutdated) {
         panelEl.style.display = (hand.length === 0 && !window.isTestMode && !inTestUrl) ? 'none' : 'flex';
     }
 
