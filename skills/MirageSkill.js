@@ -13,7 +13,7 @@ class MirageSkill extends BaseSkill {
             skillManager.activeEffects.blindfolds = [];
         }
         
-        // Add fog effect: 5x5 area, 5 turns duration
+        // Add fog effect: 5x5 area, 2 turns duration
         // Owner is the current player (the one who cast it)
         skillManager.activeEffects.blindfolds.push({
             x: targetX,

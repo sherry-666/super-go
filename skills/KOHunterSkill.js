@@ -2,6 +2,7 @@ class KOHunterSkill extends BaseSkill {
     constructor(tier = SkillTier.TIER1) {
         const id = `ko_hunter_${tier}`;
         super(id, 'skillKOHunter', 'skillKOHunterDesc', tier);
+        this.isInteractive = true; // The caster picks a card; the result is synced separately
     }
 
     getTotalSteps() {

@@ -13,7 +13,7 @@ class EternalNightSkill extends BaseSkill {
             skillManager.activeEffects.blindfolds = [];
         }
         
-        // Add fog effect: 19x19 area starting at (0,0), 5 turns duration
+        // Add fog effect: whole board starting at (0,0), 2 turns duration
         skillManager.activeEffects.blindfolds.push({
             x: 0,
             y: 0,

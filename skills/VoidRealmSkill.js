@@ -3,6 +3,10 @@ class VoidRealmSkill extends BaseSkill {
         super('void_realm', 'skillVoidRealm', 'skillVoidRealmDesc', SkillTier.TIER4);
     }
 
+    isAvailableOnBoard(size) {
+        return size >= 12; // The 12x12 fog doesn't fit on a 9x9 board
+    }
+
     isValidTarget(x, y, step, selectedCell) {
         // Can target any 12x12 area as long as the top-left (x, y) doesn't push the area off-board
         return x < BOARD_SIZE - 11 && y < BOARD_SIZE - 11;
@@ -13,7 +17,7 @@ class VoidRealmSkill extends BaseSkill {
             skillManager.activeEffects.blindfolds = [];
         }
         
-        // Add fog effect: 12x12 area, 8 turns duration
+        // Add fog effect: 12x12 area, 2 turns duration
         // Owner is the current player (the one who cast it)
         skillManager.activeEffects.blindfolds.push({
             x: targetX,

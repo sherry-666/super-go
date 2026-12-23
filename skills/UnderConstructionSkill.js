@@ -62,13 +62,7 @@ class UnderConstructionSkill extends BaseSkill {
             owner: p
         });
 
-        const playerLabel = (typeof getPlayerLabel === 'function' ? getPlayerLabel(p) : (p === 1 ? 'Black' : 'White'));
-        const col = String.fromCharCode(65 + targetX);
-        const row = (typeof BOARD_SIZE !== 'undefined' ? BOARD_SIZE : 19) - targetY;
-        
-        if (typeof addLog === 'function') {
-            addLog(`${playerLabel} placed a Construction Marker at ${col}${row}!`, 'system');
-        }
+        logSkill(p, this, [{ x: targetX, y: targetY }]);
 
         if (typeof playSkillSound === 'function') {
             playSkillSound('impact');

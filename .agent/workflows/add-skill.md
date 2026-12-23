@@ -8,6 +8,7 @@ Follow these steps to add a new skill to Super Go:
    - Create a new file `skills/{SkillName}.js`.
    - Implement `isValidTarget`, `applyEffect`, and `getAffectedCells`.
    - Export to window: `window.{SkillName} = {SkillName};`.
+   - Change the board only through the functions in `rules.js`, never by writing to `board` or `captures`.
 
 2. **Register in SkillManager**
    - Open `skills/SkillManager.js`.
@@ -28,10 +29,11 @@ Follow these steps to add a new skill to Super Go:
 
 6. **Add Instruction Messages**
    - Open `game.js`.
-   - Search for `function updateSkillUI()`.
-   - Find the `stepMsgs` object and add human-readable instructions for each step of the skill application.
+   - Search for `const stepMsgs = {`.
+   - Add one i18n key per step of the skill, and the texts for them in `i18n.js`.
 
 7. **Verification**
+   - Run `npm test`. It checks the steps above and plays random online games with every skill.
    - Run the game and enable **Test Mode**.
    - Verify the icon, tier, name, and description appear correctly.
    - Verify the instruction box shows the correct text when the skill is selected.

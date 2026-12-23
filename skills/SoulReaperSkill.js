@@ -2,6 +2,7 @@ class SoulReaperSkill extends BaseSkill {
     constructor(tier = SkillTier.TIER1) {
         const id = `soul_reaper_${tier}`;
         super(id, 'skillSoulReaper', 'skillSoulReaperDesc', tier);
+        this.isInteractive = true; // The caster picks a card; the result is synced separately
     }
 
     getTotalSteps() {

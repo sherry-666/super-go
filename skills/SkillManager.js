@@ -1,12 +1,8 @@
 class SkillManager {
     constructor() {
         this.skills = {};
-        this.activeSkill = null;
-        this.skillStep = 0;
-        this.skillHistory = [];
-        this.skillUsedThisTurn = { 1: false, 2: false }; // BLACK=1, WHITE=2
-        this.lastSkillUsed = { 1: null, 2: null };
-        this.isApplyingEffect = false; // Lock clicks during async skill animations
+        this.cancelActiveSkill();
+        this.resetAll();
 
         this.registerSkill(new DustStoneSkill());
         this.registerSkill(new DustStoneMediumSkill());
@@ -51,31 +47,6 @@ class SkillManager {
         this.registerSkill(new GamblerSkill(4));
         this.registerSkill(new GamblerSkill(5));
         this.registerSkill(new AdhdSkill());
-
-        this.activeEffects = {
-            extraMoves: { 1: 0, 2: 0 },
-            noSlacking: null,
-            oops: null,
-            blindfolds: [],
-            giantStones: [],
-            squatters: [],
-            surpriseStones: [],
-            voidStones: [],
-            underConstruction: [],
-            illegalConstructions: []
-        };
-
-        // Player hands: skills owned, ready to use
-        this.playerHands = { 1: [], 2: [] }; // BLACK=1, WHITE=2
-
-        this.transientHighlights = [];
-
-        // KO Hunter state
-        this.koCaptures = { 1: 0, 2: 0 };
-        this.koHunterLevel = { 1: 1, 2: 1 };
-        this.lastCaptureByPlayer = { 1: null, 2: null };
-        this.soulReaperCaptures = { 1: 0, 2: 0 };
-        this.soulReaperLevel = { 1: 1, 2: 1 };
     }
 
     addTransientHighlight(x, y, style, durationMs = 2500) {
@@ -89,23 +60,27 @@ class SkillManager {
         }, durationMs);
     }
 
+    highlightCells(cells, style) {
+        cells.forEach(({ x, y }) => this.addTransientHighlight(x, y, style));
+    }
+
     registerSkill(skill) {
         this.skills[skill.id] = skill;
     }
 
     // --- Hand Management ---
 
+    /**
+     * KO Hunter and Soul Reaper always come at the level their player has reached.
+     */
+    resolveSkillId(player, skillId) {
+        if (skillId.startsWith('ko_hunter_')) return `ko_hunter_${this.koHunterLevel[player]}`;
+        if (skillId.startsWith('soul_reaper_')) return `soul_reaper_${this.soulReaperLevel[player]}`;
+        return skillId;
+    }
+
     addSkillToHand(player, skillId) {
-        if (!this.playerHands[player]) this.playerHands[player] = [];
-        
-        let idToAdd = skillId;
-        if (skillId === 'ko_hunter' || skillId.startsWith('ko_hunter_')) {
-            idToAdd = `ko_hunter_${this.koHunterLevel[player] || 1}`;
-        } else if (skillId === 'soul_reaper' || skillId.startsWith('soul_reaper_')) {
-            idToAdd = `soul_reaper_${this.soulReaperLevel[player] || 1}`;
-        }
-        
-        this.playerHands[player].push(idToAdd);
+        this.playerHands[player].push(this.resolveSkillId(player, skillId));
     }
 
     removeSkillFromHand(player, skillId) {
@@ -117,40 +92,51 @@ class SkillManager {
         return this.playerHands[player] && this.playerHands[player].includes(skillId);
     }
 
+    isAdaptiveSkill(skillId) {
+        return ['ko_hunter_', 'soul_reaper_', 'gambler_'].some(prefix => skillId.startsWith(prefix));
+    }
+
+    /** All skills of one tier that are of use on the current board. */
+    getSkillsOfTier(tier) {
+        return Object.keys(this.skills).filter(id =>
+            this.skills[id].tier === tier && this.skills[id].isAvailableOnBoard(BOARD_SIZE));
+    }
+
     /**
-     * Returns up to `count` random skill IDs that the player doesn't already own.
+     * Picks `count` random skills from `pool`. Skills the player already owns
+     * are only used to fill up when there aren't enough others.
+     */
+    pickRandomSkills(player, pool, count) {
+        const shuffle = list => {
+            for (let i = list.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [list[i], list[j]] = [list[j], list[i]];
+            }
+            return list;
+        };
+        const unowned = pool.filter(id => !this.playerHasSkill(player, id));
+        const owned = pool.filter(id => this.playerHasSkill(player, id));
+        return shuffle([...shuffle(unowned), ...shuffle(owned)].slice(0, count));
+    }
+
+    /**
+     * Skills offered to a player in a draw round. The adaptive skills join the
+     * Tier 1 pool: they are drawn as a starter card and climb the tiers themselves.
      */
     getDrawOptions(player, count = 3, tier = 1) {
-        const allIds = Object.keys(this.skills);
-        const owned = this.playerHands[player] || [];
-        
-        // Filter by tier
-        let available = allIds.filter(id => {
-            const meta = typeof skillMeta !== 'undefined' ? skillMeta[id] : null;
-            if (!meta || meta.tier !== tier) return false;
-            
-            // Exclude adaptive skills that handle their own upgrades
-            if (id.startsWith('ko_hunter_') || id.startsWith('soul_reaper_') || id.startsWith('gambler_')) return false;
-            
-            return !owned.includes(id);
-        });
+        const pool = this.getSkillsOfTier(tier)
+            .filter(id => tier === 1 || !this.isAdaptiveSkill(id))
+            .map(id => this.resolveSkillId(player, id));
+        return this.pickRandomSkills(player, pool, count);
+    }
 
-        // If not enough unique skills, allow duplicates of same tier (rare, but for safety)
-        if (available.length < count) {
-            const sameTierAll = allIds.filter(id => {
-                const meta = typeof skillMeta !== 'undefined' ? skillMeta[id] : null;
-                return meta && meta.tier === tier && !id.startsWith('ko_hunter_') && !id.startsWith('soul_reaper_') && !id.startsWith('gambler_');
-            });
-            const pool = sameTierAll.filter(id => !available.includes(id));
-            const fill = pool.sort(() => Math.random() - 0.5).slice(0, count - available.length);
-            available = available.concat(fill);
-        }
-        // Shuffle and slice
-        for (let i = available.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [available[i], available[j]] = [available[j], available[i]];
-        }
-        return available.slice(0, count);
+    /**
+     * Skills offered when Gambler, KO Hunter or Soul Reaper is cashed in.
+     * Those three never turn into each other or themselves.
+     */
+    getExchangeOptions(player, tier) {
+        const pool = this.getSkillsOfTier(tier).filter(id => !this.isAdaptiveSkill(id));
+        return this.pickRandomSkills(player, pool, 2);
     }
 
     /**
@@ -177,43 +163,32 @@ class SkillManager {
                 } else if (this.playerHasSkillPrefix(player, 'ko_hunter_')) {
                     // Only show progress if not yet at max tier
                     if (currentLevel < 5 && typeof addLog === 'function') {
-                        addLog(t('koHunterProgress').replace('{count}', this.koCaptures[player]), 'system');
+                        addLog(t('koHunterProgress', { count: this.koCaptures[player] }), 'system');
                     }
                 }
             }
             
-            // Soul Reaper Progress (BOTH sides)
-            [1, 2].forEach(p => {
-                const currentLevel = this.soulReaperLevel[p];
-                if (this.playerHasSkillPrefix(p, 'soul_reaper_')) {
-                    this.soulReaperCaptures[p] += count;
-                    if (currentLevel < 5 && this.soulReaperCaptures[p] >= 10) {
-                        this.soulReaperCaptures[p] -= 10; // Wrap around if multi-capture
-                        this.upgradeSoulReaper(p);
-                    } else if (currentLevel < 5 && typeof addLog === 'function') {
-                        addLog(t('soulReaperProgress').replace('{count}', this.soulReaperCaptures[p]), 'system');
-                    }
-                }
-            });
-
             // Record this capture
             this.lastCaptureByPlayer[player] = { playedPos, capturedPos };
         } else if (count > 1) {
-            // Multi-captures also count for Soul Reaper
-            [1, 2].forEach(p => {
-                const currentLevel = this.soulReaperLevel[p];
-                if (this.playerHasSkillPrefix(p, 'soul_reaper_')) {
-                    this.soulReaperCaptures[p] += count;
-                    while (currentLevel < 5 && this.soulReaperCaptures[p] >= 10) {
-                        this.soulReaperCaptures[p] -= 10;
-                        this.upgradeSoulReaper(p);
-                    }
-                    if (currentLevel < 5 && typeof addLog === 'function') {
-                        addLog(t('soulReaperProgress').replace('{count}', this.soulReaperCaptures[p]), 'system');
-                    }
-                }
-            });
             this.lastCaptureByPlayer[player] = null;
+        }
+
+        // Soul Reaper feeds on every capture, whichever side made it
+        if (count > 0) {
+            [1, 2].forEach(p => this.feedSoulReaper(p, count));
+        }
+    }
+
+    feedSoulReaper(player, count) {
+        if (!this.playerHasSkillPrefix(player, 'soul_reaper_') || this.soulReaperLevel[player] >= 5) return;
+        this.soulReaperCaptures[player] += count;
+        while (this.soulReaperLevel[player] < 5 && this.soulReaperCaptures[player] >= 10) {
+            this.soulReaperCaptures[player] -= 10;
+            this.upgradeSoulReaper(player);
+        }
+        if (this.soulReaperLevel[player] < 5) {
+            addLog(t('soulReaperProgress', { count: this.soulReaperCaptures[player] }), 'system');
         }
     }
 
@@ -235,7 +210,7 @@ class SkillManager {
         }
 
         if (typeof addLog === 'function') {
-            addLog(t('soulReaperUpgrade').replace('{tier}', t(`tier${newLevel}`)), 'system');
+            addLog(t('koHunterUpgrade', { tier: t(`tier${newLevel}`) }), 'system');
         }
         if (typeof updateSkillUI === 'function') updateSkillUI();
     }
@@ -258,7 +233,7 @@ class SkillManager {
         }
 
         if (typeof addLog === 'function') {
-            addLog(t('soulReaperUpgrade').replace('{tier}', t(`tier${newLevel}`)), 'system');
+            addLog(t('soulReaperUpgrade', { tier: t(`tier${newLevel}`) }), 'system');
         }
         if (typeof updateSkillUI === 'function') updateSkillUI();
     }
@@ -273,14 +248,13 @@ class SkillManager {
         this.cancelActiveSkill();
     }
 
-    resetHands() {
-        this.playerHands = { 1: [], 2: [] };
-    }
-
+    /** Everything that must not carry over from one game to the next. BLACK=1, WHITE=2 */
     resetAll() {
-        this.resetTurn(1);
-        this.resetTurn(2);
-        this.resetHands();
+        this.cancelActiveSkill();
+        this.isApplyingEffect = false; // Lock clicks during async skill animations
+        this.skillUsedThisTurn = { 1: false, 2: false };
+        this.lastSkillUsed = { 1: null, 2: null };
+        this.playerHands = { 1: [], 2: [] }; // Skills owned, ready to use
         this.activeEffects = {
             extraMoves: { 1: 0, 2: 0 },
             noSlacking: null,
@@ -293,61 +267,76 @@ class SkillManager {
             underConstruction: [],
             illegalConstructions: []
         };
-        this.lastSkillUsed = { 1: null, 2: null };
+        this.transientHighlights = [];
         this.koCaptures = { 1: 0, 2: 0 };
         this.koHunterLevel = { 1: 1, 2: 1 };
         this.lastCaptureByPlayer = { 1: null, 2: null };
+        this.soulReaperCaptures = { 1: 0, 2: 0 };
+        this.soulReaperLevel = { 1: 1, 2: 1 };
     }
+
+    /**
+     * The skill that actually takes effect when `player` uses `skillId`: Copycat
+     * stands in for the opponent's last skill. Null if there is nothing to copy.
+     */
+    getEffectiveSkill(skillId, player) {
+        if (skillId !== 'copycat') return this.skills[skillId] || null;
+        const copied = this.skills[this.lastSkillUsed[opponentOf(player)]];
+        return copied && copied.isCopyable ? copied : null;
+    }
+
+    /** Bookkeeping once a skill card has been played, by either side. */
+    consumeSkill(player, skillId) {
+        this.skillUsedThisTurn[player] = true;
+        if (skillId !== 'copycat') this.lastSkillUsed[player] = skillId;
+        this.removeSkillFromHand(player, skillId);
+    }
+
+    /**
+     * Runs a skill's effect with input locked. Returns false if the game was
+     * abandoned during the animation, in which case there is nothing left to do.
+     */
+    async runEffect(skill, history) {
+        const epoch = gameEpoch;
+        const target = history ? history[history.length - 1] : { x: null, y: null };
+        this.isApplyingEffect = true;
+        try {
+            await skill.applyEffect(skill.getTotalSteps(), target.x, target.y, history, this);
+        } catch (err) {
+            console.error(`[SkillManager] Error in ${skill.id}.applyEffect:`, err);
+        }
+        if (epoch !== gameEpoch) return false;
+        this.isApplyingEffect = false;
+        return true;
+    }
+
     async toggleSkill(skillId, isOnlineGame, wsSendCallback) {
-        if (this.activeSkill && this.activeSkill.id === skillId) {
+        if (this.activeSkillSourceId === skillId) {
             this.cancelActiveSkill();
             return { applied: false };
-        } else {
-            const skill = this.skills[skillId];
-            const p = currentPlayer;
-            
-            // Special handling for Copycat to redirect to the copied skill
-            let targetSkill = skill;
-            if (skillId === 'copycat') {
-                const opponent = p === 1 ? 2 : 1;
-                const lastId = this.lastSkillUsed[opponent];
-                if (!lastId || lastId === 'copycat') return { applied: false };
-                targetSkill = this.skills[lastId];
-                if (!targetSkill || !targetSkill.isCopyable) return { applied: false };
-            }
-
-            if (targetSkill.getTotalSteps() === 0) {
-                this.isApplyingEffect = true;
-                try {
-                    await targetSkill.applyEffect(0, null, null, null, this);
-                } finally {
-                    this.isApplyingEffect = false;
-                }
-                this.skillUsedThisTurn[p] = true;
-                if (skillId !== 'copycat') {
-                    this.lastSkillUsed[p] = skillId;
-                }
-                this.removeSkillFromHand(p, skillId);
-                if (isOnlineGame && wsSendCallback) {
-                    wsSendCallback('skill', { skill: skillId });
-                }
-                
-                // Feedback for local player
-                if (typeof playSkillSound === 'function') playSkillSound('impact');
-                
-                this.cancelActiveSkill();
-                return { applied: true, skillId, endsTurn: targetSkill.endsTurn };
-            } else {
-                this.activeSkill = targetSkill;
-                // If the user triggered copycat, we still store that we are technically using copycat in some way? 
-                // No, SkillManager needs to know the original ID for hand removal eventually, but handleTargetClick 
-                // uses this.activeSkill. Let's store the 'source' skill ID.
-                this.activeSkillSourceId = skillId; 
-                this.skillStep = 1;
-                this.skillHistory = [];
-                return { applied: false };
-            }
         }
+
+        const p = currentPlayer;
+        const skill = this.getEffectiveSkill(skillId, p);
+        if (!skill) return { applied: false };
+
+        if (skill.getTotalSteps() > 0) {
+            this.activeSkill = skill;
+            // Differs from activeSkill.id when Copycat is copying: this is the card to use up
+            this.activeSkillSourceId = skillId;
+            this.skillStep = 1;
+            this.skillHistory = [];
+            return { applied: false };
+        }
+
+        if (!await this.runEffect(skill, null)) return { applied: false };
+        this.consumeSkill(p, skillId);
+        this.cancelActiveSkill();
+        if (isOnlineGame) wsSendCallback('skill', { skill: skillId });
+
+        // Feedback for local player
+        playSkillSound('impact');
+        return { applied: true, skillId, endsTurn: skill.endsTurn };
     }
 
     cancelActiveSkill() {
@@ -358,97 +347,63 @@ class SkillManager {
     }
 
     async handleTargetClick(x, y, isOnlineGame, wsSendCallback) {
-        if (!this.activeSkill) return false;
+        if (!this.activeSkill) return { applied: false };
 
         const skill = this.activeSkill;
-        if (skill.isValidTarget(x, y, this.skillStep, this.skillHistory)) {
-            if (this.skillStep < skill.getTotalSteps()) {
-                this.skillHistory.push({ x, y });
-                this.skillStep++;
-                return true;
-            } else {
-                const skillId = skill.id;
-                const p = currentPlayer;
-                const finalHistory = [...this.skillHistory, { x, y }];
-                
-                try {
-                    // Pass the full history to the skill
-                    this.isApplyingEffect = true;
-                    await skill.applyEffect(this.skillStep, x, y, finalHistory, this);
-                } catch(err) {
-                    console.error(`[SkillManager] Error in ${skillId}.applyEffect:`, err);
-                } finally {
-                    this.isApplyingEffect = false;
-                    this.skillUsedThisTurn[p] = true;
-                    if (this.activeSkillSourceId !== 'copycat') {
-                        this.lastSkillUsed[p] = this.activeSkillSourceId;
-                    }
-                    this.removeSkillFromHand(p, this.activeSkillSourceId);
-                    if (this.activeSkill) this.cancelActiveSkill();
-                }
+        if (!skill.isValidTarget(x, y, this.skillStep, this.skillHistory)) return { applied: false };
 
-                if (isOnlineGame) {
-                    // Send full history for multi-step skills
-                    wsSendCallback('skill', { skill: skillId, history: finalHistory });
-                }
-                
-                // Feedback for local player
-                if (typeof playSkillSound === 'function') playSkillSound('impact');
-                return { applied: true, skillId, endsTurn: skill.endsTurn };
-            }
+        if (this.skillStep < skill.getTotalSteps()) {
+            this.skillHistory.push({ x, y });
+            this.skillStep++;
+            return true;
         }
-        return { applied: false };
+
+        // The card is committed from here on: pressing Esc during the animation can't take it back
+        const skillId = this.activeSkillSourceId;
+        const p = currentPlayer;
+        const history = [...this.skillHistory, { x, y }];
+        this.consumeSkill(p, skillId);
+        this.cancelActiveSkill();
+        if (!await this.runEffect(skill, history)) return { applied: false };
+
+        if (isOnlineGame) wsSendCallback('skill', { skill: skillId, history });
+
+        // Feedback for local player
+        playSkillSound('impact');
+        return { applied: true, skillId, endsTurn: skill.endsTurn };
     }
 
-    async applyRemoteSkill(skillId, payload) {
-        let skill = this.skills[skillId];
-        if (!skill) return { applied: false };
-
+    /**
+     * Replays a skill the online opponent used. The board is mirrored on both
+     * sides, so anything that isn't legal here didn't come from a fair client.
+     */
+    async applyRemoteSkill(skillId, history) {
         const p = currentPlayer;
-        const opponent = p === 1 ? 2 : 1;
-
-        // Special handling for Copycat redirection
-        if (skillId === 'copycat') {
-            const lastId = this.lastSkillUsed[opponent];
-            if (lastId && lastId !== 'copycat') {
-                skill = this.skills[lastId];
-            } else {
-                console.error("[SkillManager] Remote Copycat failed: no valid skill to copy");
-                return { applied: false };
-            }
-        }
-
-        try {
-            if (skill.getTotalSteps() === 0) {
-                await skill.applyEffect(0, null, null, null, this);
-            } else if (payload.history) {
-                const last = payload.history[payload.history.length - 1];
-                await skill.applyEffect(skill.getTotalSteps(), last.x, last.y, payload.history, this);
-            } else if (skill.getTotalSteps() === 1) {
-                await skill.applyEffect(1, payload.x, payload.y, [{ x: payload.x, y: payload.y }], this);
-            } else {
-                const h = [{ x: payload.x1, y: payload.y1 }, { x: payload.x2, y: payload.y2 }];
-                await skill.applyEffect(2, payload.x2, payload.y2, h, this);
-            }
-        } catch (err) {
-            console.error(`[SkillManager] Error applying remote skill ${skillId}:`, err);
+        const skill = this.getEffectiveSkill(skillId, p);
+        if (!skill || !this.isSkillUsable(skillId, board, p) || !this.areTargetsValid(skill, history)) {
+            console.warn(`[SkillManager] Ignored illegal remote skill: ${skillId}`);
             return { applied: false };
         }
-        this.skillUsedThisTurn[p] = true;
-        if (skillId !== 'copycat') {
-            this.lastSkillUsed[p] = skillId;
+
+        this.consumeSkill(p, skillId);
+        if (!skill.isSecret) {
+            addLog(t('usedLabel', { player: getPlayerLabel(p), skill: t(this.skills[skillId].nameKey) }), 'system');
         }
-        this.removeSkillFromHand(p, skillId);
-        
+        // Interactive skills were resolved on the caster's side, which sent the outcome as `skill_pick`
+        if (!skill.isInteractive && !await this.runEffect(skill, history)) return { applied: false };
+
         // Opponent using a skill
         if (!skill.isSecret) {
-            if (typeof playSkillSound === 'function') playSkillSound('impact');
-            if (typeof showSkillPopup === 'function') {
-                const label = getPlayerLabel(p);
-                showSkillPopup(`${label}: ${t(skill.nameKey)}!`);
-            }
+            playSkillSound('impact');
+            showSkillPopup(`${getPlayerLabel(p)}: ${t(this.skills[skillId].nameKey)}!`);
         }
-        return { applied: true, skillId, endsTurn: skill.endsTurn };
+        return { applied: true, skillId, endsTurn: skill.endsTurn, isSecret: skill.isSecret };
+    }
+
+    areTargetsValid(skill, history) {
+        if (skill.getTotalSteps() === 0) return true;
+        return Array.isArray(history) && history.length === skill.getTotalSteps() &&
+            history.every((pos, i) => skill.isValidTarget(pos.x, pos.y, i + 1, history.slice(0, i)));
     }
 
     clearEffects(playerId) {
@@ -458,6 +413,8 @@ class SkillManager {
         if (this.activeEffects.oops === playerId) {
             this.activeEffects.oops = null;
         }
+        // An extra stone that wasn't placed is lost
+        this.activeEffects.extraMoves[playerId] = 0;
         // Blindfolds expire at the end of the opponent's turn (after they've suffered it)
         // Or at the end of the caster's next turn? 
         // "2 turns" usually means 2 of the opponent's response opportunities.

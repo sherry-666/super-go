@@ -6,25 +6,12 @@ class VoidStoneSkill extends BaseSkill {
         this.isCopyable = false;
     }
 
-    getTotalSteps() {
-        return 1;
-    }
-
-    hasValidTargets(board, player) {
-        for (let x = 0; x < board.length; x++) {
-            for (let y = 0; y < board[x].length; y++) {
-                if (board[x][y] === EMPTY) return true;
-            }
-        }
-        return false;
-    }
-
     isValidTarget(x, y, step, selectionHistory) {
-        // Must be an empty cell that doesn't already have a void stone
-        if (board[x][y] !== EMPTY) return false;
-        const manager = window.skillManager;
-        if (manager?.activeEffects?.voidStones?.some(vs => vs.x === x && vs.y === y)) return false;
-        return true;
+        // Must be an empty cell that doesn't already have one of the player's void stones.
+        // An enemy void stone doesn't block it: that would give its position away.
+        return board[x][y] === EMPTY &&
+            !window.skillManager.activeEffects.voidStones.some(vs =>
+                vs.x === x && vs.y === y && vs.owner === currentPlayer);
     }
 
     applyEffect(step, targetX, targetY, selectionHistory, manager) {
@@ -34,12 +21,9 @@ class VoidStoneSkill extends BaseSkill {
         manager.activeEffects.voidStones.push({ x: targetX, y: targetY, owner: p });
 
         // No stone sound / visual yet — it's hidden
-        if (typeof drawBoard === 'function') drawBoard();
+        drawBoard();
 
-        const label = p === BLACK ? 'Black' : 'White';
-        if (typeof addLog === 'function') {
-            addLog(`${label} planted a Void Stone at ${String.fromCharCode(65 + targetX)}${BOARD_SIZE - targetY}`, p === BLACK ? 'black' : 'white');
-        }
+        if (canSeeSecretsOf(p)) logSkill(p, this, [{ x: targetX, y: targetY }]);
     }
 
     getHighlightStyle() {

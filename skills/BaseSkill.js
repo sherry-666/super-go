@@ -6,6 +6,19 @@ window.SkillTier = Object.freeze({
     TIER5: 5
 });
 
+/** Rings drawn around stones after a skill, so both players can see what happened. */
+window.HighlightStyle = Object.freeze({
+    OWN_STONE: {
+        borderColor: 'rgba(100, 180, 255, 0.9)',
+        glowColor: 'rgba(100, 180, 255, 0.6)'
+    },
+    REMOVED: {
+        borderColor: 'rgba(0, 100, 255, 0.9)',
+        glowColor: 'rgba(0, 100, 255, 0.6)',
+        isDotted: true
+    }
+});
+
 class BaseSkill {
     constructor(id, nameKey, descKey, tier) {
         this.id = id;
@@ -15,6 +28,15 @@ class BaseSkill {
         this.isSecret = false; // Default: announcement-based skills
         this.endsTurn = false; // Default: skills are "free actions"
         this.isCopyable = true; // Default: skills can be copied by Copycat
+        this.isInteractive = false; // True if the caster makes a choice in a modal. Never re-run for the opponent.
+    }
+
+    /**
+     * Whether the skill makes sense on a board of this size. Skills that don't
+     * are never offered.
+     */
+    isAvailableOnBoard(size) {
+        return true;
     }
 
     /**

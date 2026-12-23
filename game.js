@@ -2,7 +2,7 @@ window.BOARD_SIZE = 19;
 let selectedBoardSize = 19;
 let selectedTimerSeconds = 60; // 60s default; null = unlimited
 let cellSize = 0;
-let padding = 28; // Reduced from 40 for more board space
+let padding = 28; // Set together with cellSize in drawBoard()
 
 // Global skill metadata for UI refresh
 const skillMeta = {
@@ -150,7 +150,7 @@ let captures = { 1: 0, 2: 0 };
 let history = [];
 let consecutivePasses = 0;
 let showingTerritory = false;
-let gamePhase = 'playing'; // 'playing' or 'scoring'
+let gamePhase = 'playing'; // 'playing', 'drawing', 'scoring' or 'finished'
 let lastMove = null; // {x, y}
 
 // Online multiplayer state
@@ -163,22 +163,29 @@ let roomCode = null;
 const skillManager = new SkillManager();
 window.skillManager = skillManager;
 
-// Helper to check if a specific cell contains a 'Squatter'
-window.isSquatter = function(x, y) {
-    if (!skillManager || !skillManager.activeEffects || !skillManager.activeEffects.squatters) return false;
-    return skillManager.activeEffects.squatters.some(s => s.x === x && s.y === y);
-};
-
 // Draw round state
 let turnCount = 0;
 let nextDrawAt = 0;
-let pendingOnlineDrawPick = false;
+let drawPending = { 1: false, 2: false }; // who still has to pick a card this draw round
 let lastMovedColor = null; // tracks who just made the last move
+
+// Bumped whenever a game starts or is abandoned, so leftover callbacks of the old game do nothing
+let gameEpoch = 0;
+
+// Scoring phase, online: which sides have accepted the current dead-stone marking
+let scoreAccepted = { 1: false, 2: false };
 
 // Move timer state
 let moveTimerSeconds = null; // null = unlimited; set from selectedTimerSeconds at game start
 let moveTimeLeft = 0;
+let moveDeadline = 0;
 let moveTimerIntervalId = null;
+let drawTimerIntervalId = null;
+
+const DRAW_TIME_LIMIT = 30; // seconds to pick a card, when playing with a clock
+// Online, each player's own client calls their timeout. If it stays silent
+// this long past the deadline (e.g. a suspended tab), the opponent may claim it.
+const TIMEOUT_CLAIM_GRACE = 10;
 
 // ====================== Canvas Setup ======================
 const canvas = document.getElementById('go-board');
@@ -204,18 +211,37 @@ document.getElementById('timer-select').addEventListener('change', (e) => {
 });
 
 // ====================== Move Timer ======================
+/** The clock only runs once the player to move has nothing left to pick. */
+function isClockRunning() {
+    return moveTimerSeconds !== null &&
+        (gamePhase === 'playing' || gamePhase === 'drawing') &&
+        !drawPending[currentPlayer];
+}
+
 function startMoveTimer() {
     clearMoveTimer();
-    if (moveTimerSeconds === null || gamePhase !== 'playing') return;
+    if (moveTimerSeconds === null) {
+        updateTimerDisplay();
+        return;
+    }
     moveTimeLeft = moveTimerSeconds;
     updateTimerDisplay();
-    moveTimerIntervalId = setInterval(() => {
-        moveTimeLeft--;
-        updateTimerDisplay();
-        if (moveTimeLeft <= 0) {
-            applyTimeout();
-        }
-    }, 1000);
+    if (!isClockRunning()) return;
+    // Measured against the wall clock: browsers slow intervals down in background tabs
+    moveDeadline = Date.now() + moveTimerSeconds * 1000;
+    moveTimerIntervalId = setInterval(tickMoveTimer, 250);
+}
+
+function tickMoveTimer() {
+    const msLeft = moveDeadline - Date.now();
+    moveTimeLeft = Math.max(0, Math.ceil(msLeft / 1000));
+    updateTimerDisplay();
+    const graceMs = isMyTurn() ? 0 : TIMEOUT_CLAIM_GRACE * 1000;
+    if (msLeft <= -graceMs) {
+        const loser = currentPlayer;
+        if (gameMode === 'online') wsSend('timeout', { loser });
+        applyTimeout(loser);
+    }
 }
 
 function clearMoveTimer() {
@@ -240,16 +266,27 @@ function updateTimerDisplay() {
     el.classList.toggle('timer-critical', moveTimeLeft <= 5);
 }
 
-function applyTimeout() {
-    clearMoveTimer();
-    if (gamePhase !== 'playing') return;
+// ====================== Game End ======================
+/** Ends the game for good: nothing but a new game gets the board moving again. */
+function finishGame(titleKey, contentHtml) {
     gamePhase = 'finished';
-    const loser = currentPlayer === BLACK ? t('black') : t('white');
-    const winner = currentPlayer === BLACK ? t('white') : t('black');
-    showModal(t('gameOver'), `<p style="text-align:center; font-size:1.1rem;">${loser} ${t('timedOut')}<br>${winner} ${t('winsTimeout')}</p>`);
-    if (gameMode === 'online' && isMyTurn()) {
-        wsSend('resign', {});
-    }
+    clearMoveTimer();
+    closeAllModals();
+    skillManager.cancelActiveSkill();
+    updateSkillUI();
+    showModal(titleKey, contentHtml);
+}
+
+function applyTimeout(loser) {
+    if (gamePhase === 'finished') return;
+    const winner = opponentOf(loser);
+    finishGame('gameOver', `<p style="text-align:center; font-size:1.1rem;">${getPlayerLabel(loser)} ${t('timedOut')}<br>${getPlayerLabel(winner)} ${t('winsTimeout')}</p>`);
+}
+
+/** Closes every dialog, including ones waiting for a pick that no longer matters. */
+function closeAllModals() {
+    clearDrawTimer();
+    document.querySelectorAll('.modal-overlay').forEach(modal => modal.classList.add('hidden'));
 }
 
 // Check for Test Mode URL access
@@ -281,9 +318,7 @@ document.getElementById('btn-play-online').addEventListener('click', () => {
 document.getElementById('btn-online-back').addEventListener('click', () => {
     showLobbySection('lobby-menu');
     // Ensure music is playing if it was started
-    if (lobbyMusic && musicStarted) {
-        lobbyMusic.play().catch(e => console.log("Music back resume blocked", e));
-    }
+    syncLobbyMusic();
 });
 
 document.getElementById('btn-host').addEventListener('click', () => {
@@ -292,7 +327,7 @@ document.getElementById('btn-host').addEventListener('click', () => {
 });
 
 document.getElementById('btn-host-cancel').addEventListener('click', () => {
-    if (ws) { ws.close(); ws = null; }
+    disconnect();
     showLobbySection('lobby-online');
 });
 
@@ -304,7 +339,7 @@ document.getElementById('btn-join-show').addEventListener('click', () => {
 });
 
 document.getElementById('btn-join-back').addEventListener('click', () => {
-    if (ws) { ws.close(); ws = null; }
+    disconnect();
     showLobbySection('lobby-online');
 });
 
@@ -331,22 +366,34 @@ function showJoinError(msg) {
 
 // ====================== WebSocket Connection ======================
 function connectWS(callback) {
+    document.getElementById('online-error').classList.add('hidden');
+    disconnect(); // e.g. a second click on Join while the first attempt is still open
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${protocol}://${location.host}`);
+    const socket = new WebSocket(`${protocol}://${location.host}`);
+    ws = socket;
 
-    ws.onopen = () => callback();
+    socket.onopen = () => callback();
 
-    ws.onmessage = async (event) => {
-        const msg = JSON.parse(event.data);
-        await handleServerMessage(msg);
+    // Handle messages strictly one after another: a skill animation must be
+    // over before the message that follows it is applied.
+    let queue = Promise.resolve();
+    const enqueue = (task) => {
+        queue = queue
+            .then(() => (ws === socket ? task() : undefined)) // we may have left in the meantime
+            .catch(err => console.error('Failed to handle server message', err));
     };
 
-    ws.onclose = () => {
-        // If game was in progress, show disconnect message
-        if (gameMode === 'online' && !document.getElementById('lobby').classList.contains('hidden') === false) {
-            // Still in lobby, ignore
+    socket.onmessage = (event) => enqueue(() => handleServerMessage(JSON.parse(event.data)));
+
+    socket.onclose = () => enqueue(() => {
+        ws = null;
+        if (gameMode === 'online') {
+            handleOpponentGone('connectionLost', 'connectionLostDetail');
+        } else {
+            showLobbySection('lobby-online');
+            document.getElementById('online-error').classList.remove('hidden');
         }
-    };
+    });
 }
 
 function connectAndHost() {
@@ -363,8 +410,17 @@ function connectAndJoin(code) {
     const isTestMode = document.getElementById('test-mode-toggle').checked;
     console.log(`Joining game ${code}... Test Mode: ${isTestMode}`);
     connectWS(() => {
+        roomCode = code;
         wsSend('join', { code, isTestMode });
     });
+}
+
+/** Hangs up on purpose. Forgetting the socket first means its close isn't reported as a lost connection. */
+function disconnect() {
+    const socket = ws;
+    ws = null;
+    roomCode = null;
+    if (socket) socket.close();
 }
 
 function wsSend(type, data) {
@@ -373,8 +429,16 @@ function wsSend(type, data) {
     }
 }
 
+/** Can the online opponent act right now? Their own client only lets them on their turn. */
+function isOpponentsMove() {
+    return currentPlayer !== myColor &&
+        (gamePhase === 'playing' || gamePhase === 'drawing') &&
+        !drawPending[currentPlayer];
+}
+
 async function handleServerMessage(msg) {
     const { type, data } = msg;
+    const opponent = myColor === BLACK ? WHITE : BLACK;
 
     switch (type) {
         case 'hosted':
@@ -383,151 +447,131 @@ async function handleServerMessage(msg) {
             break;
 
         case 'start':
+            // First game, or a rematch both players agreed to
             gameMode = 'online';
             myColor = data.color;
-            if (data.boardSize) window.BOARD_SIZE = data.boardSize;
-            moveTimerSeconds = (data.timerSeconds === 0) ? null : (data.timerSeconds || null);
+            window.BOARD_SIZE = data.boardSize;
+            moveTimerSeconds = data.timerSeconds === 0 ? null : data.timerSeconds;
             document.getElementById('lobby').classList.add('hidden');
             document.getElementById('game-container').classList.remove('hidden');
 
             // Show online indicator
-            const indicator = document.getElementById('online-indicator');
-            indicator.classList.remove('hidden');
+            document.getElementById('online-indicator').classList.remove('hidden');
             document.getElementById('online-color-label').textContent =
                 myColor === BLACK ? t('youAreBlack') : t('youAreWhite');
             document.getElementById('online-code-label').textContent =
                 roomCode ? `${t('room')}: ${roomCode}` : '';
 
-            initGame(data.isTestMode);
+            initGame(data.isTestMode, data.firstDrawAt);
             break;
 
-        case 'error':
-            if (data.message === 'mode_mismatch') {
-                showJoinError(t('modeMismatch'));
-            } else {
-                showJoinError(data.message);
-            }
+        case 'error': {
+            const errorKeys = { mode_mismatch: 'modeMismatch', room_not_found: 'roomNotFound', room_full: 'roomFull' };
+            disconnect();
+            showJoinError(t(errorKeys[data.message] || 'connectionLostDetail'));
             break;
+        }
 
         case 'move':
             // Opponent placed a stone
-            applyMove(data.x, data.y);
-            break;
-
-        case 'void_stone_triggered':
-            // Caster receives: apply the trigger result directly (no re-running logic)
-            {
-                const { x: vx, y: vy, owner, counterKillPositions = [], selfDestructed } = data;
-                // Remove from void stone list if still present
-                skillManager.activeEffects.voidStones = skillManager.activeEffects.voidStones.filter(
-                    vs => !(vs.x === vx && vs.y === vy)
-                );
-                // Apply board changes
-                if (!selfDestructed) {
-                    board[vx][vy] = owner;
-                } else {
-                    board[vx][vy] = EMPTY;
-                }
-                counterKillPositions.forEach(({ x: cx, y: cy }) => {
-                    board[cx][cy] = EMPTY;
-                    captures[owner]++;
-                });
-                // Visual feedback
-                showSkillPopup(t('skillVoidStoneTriggered'), true);
-                skillManager.addTransientHighlight(vx, vy, {
-                    borderColor: 'rgba(150, 100, 255, 0.9)',
-                    glowColor: 'rgba(150, 100, 255, 0.6)'
-                });
-                // Switch turn to owner (tripper forfeited)
-                history.push(cloneBoard(board));
-                if (history.length > 2) history.shift();
-                const tripper = currentPlayer;
-                skillManager.clearEffects(tripper);
-                skillManager.decrementEffects(tripper);
-                currentPlayer = owner;
-                consecutivePasses = 0;
-                skillManager.resetTurn(currentPlayer);
-                turnCount++;
-                drawBoard();
-                updateUI();
-                updateSkillUI();
-                checkDrawRound();
-                startMoveTimer();
+            if (isOpponentsMove() && getMoveError(data.x, data.y, currentPlayer) === null) {
+                applyMove(data.x, data.y);
+            } else {
+                console.warn('Ignored illegal move from opponent', data);
             }
             break;
 
         case 'pass':
-            applyPass();
-            break;
-
-        case 'resign':
-            applyResign();
-            break;
-
-        case 'mark_dead':
-            applyMarkDead(data.x, data.y);
-            break;
-
-        case 'accept_score':
-            applyAcceptScore();
+            if (isOpponentsMove()) applyPass({ isFogPenalty: data.fog });
             break;
 
         case 'skill':
-            const skillResult = await skillManager.applyRemoteSkill(data.skill, data);
-            if (skillResult.applied) {
-                await handleSkillApplied(skillResult.skillId, skillResult.endsTurn);
+            if (isOpponentsMove()) {
+                const result = await skillManager.applyRemoteSkill(data.skill, data.history);
+                if (result.applied) {
+                    const target = data.history ? data.history[data.history.length - 1] : { x: null, y: null };
+                    if (!result.isSecret) playSkillSound('shimmer');
+                    finishSkill(result.endsTurn, target.x, target.y);
+                }
             }
             break;
 
         case 'skill_pick':
-            // Opponent picked a skill during draw round
-            skillManager.addSkillToHand(data.player, data.skillId);
-            const playerLabel = getPlayerLabel(data.player);
-            // Hide opponent skill from log in online mode
-            if (gameMode === 'online' && data.player !== myColor) {
-                addLog(t('drewGenericLabel').replace('{player}', playerLabel), 'system');
-            } else {
-                addLog(t('drewLabel').replace('{player}', playerLabel).replace('{skill}', t(skillManager.getSkillById(data.skillId).nameKey)), 'system');
+            // Opponent picked a skill. Which one stays their secret.
+            if (skillManager.getSkillById(data.skillId)) {
+                skillManager.addSkillToHand(opponent, data.skillId);
+                addLog(t('drewGenericLabel', { player: getPlayerLabel(opponent) }), 'system');
             }
             break;
 
         case 'draw_round':
             // Opponent triggered a draw round — show my draw modal too
-            if (data && data.nextDrawAt) {
+            if (gamePhase === 'playing') {
                 nextDrawAt = data.nextDrawAt;
+                beginDrawRound(data.roundTier);
             }
-            const roundTier = data.roundTier || 1;
-            gamePhase = 'drawing';
-            showDrawModal(myColor, roundTier, () => {
-                finishDrawRound();
-            });
+            break;
+
+        case 'draw_done':
+            completeDraw(opponent);
             break;
 
         case 'game_state_sync':
-            if (data.maxSkillTier !== undefined) {
-                maxSkillTier = data.maxSkillTier;
-                const tierName = t(`tier${maxSkillTier}`);
-                addLog(t('maxTierIncreased').replace('{tier}', tierName), 'system');
+            maxSkillTier = data.maxSkillTier;
+            roundsSinceLastTierUpgrade = data.roundsSinceLastTierUpgrade;
+            addLog(t('maxTierIncreased', { tier: t(`tier${maxSkillTier}`) }), 'system');
+            break;
+
+        case 'timeout':
+            // Either they ran out of time, or they claim that I did
+            if (data.loser === opponent || (isMyTurn() && isClockRunning() && moveDeadline - Date.now() <= TIMEOUT_CLAIM_GRACE * 1000)) {
+                applyTimeout(data.loser);
             }
-            if (data.roundsSinceLastTierUpgrade !== undefined) {
-                roundsSinceLastTierUpgrade = data.roundsSinceLastTierUpgrade;
-            }
+            break;
+
+        case 'resign':
+            applyResign(opponent);
+            break;
+
+        case 'mark_dead':
+            if (gamePhase === 'scoring') applyMarkDead(data.x, data.y);
+            break;
+
+        case 'accept_score':
+            // Only counts if they were looking at the same marking as I am now
+            if (gamePhase === 'scoring' && data.marks === getDeadMarks()) acceptScore(opponent);
             break;
 
         case 'resume_game':
-            applyResumeGame();
+            if (gamePhase === 'scoring') applyResumeGame();
+            break;
+
+        case 'rematch_requested':
+            setRematchStatus('rematchRequested');
             break;
 
         case 'opponent_left':
-            showModal(t('opponentDisconnected'), 
-                `<p style="text-align:center; font-size:1.2rem;">${t('opponentLeft')}</p>`);
+            handleOpponentGone('opponentDisconnected', 'opponentLeft');
             break;
     }
 }
 
+/** The other side can't be reached any more, so neither this game nor a rematch can go on. */
+function handleOpponentGone(titleKey, detailKey) {
+    if (gamePhase === 'finished') {
+        setRematchStatus(detailKey); // Keep the result of the finished game on screen
+    } else {
+        finishGame(titleKey, `<p style="text-align:center; font-size:1.2rem;">${t(detailKey)}</p>`);
+    }
+    document.getElementById('btn-play-again').classList.add('hidden');
+}
+
 // ====================== Game Init ======================
-function initGame(onlineIsTestMode = null) {
+function initGame(onlineIsTestMode = null, onlineFirstDrawAt = null) {
+    gameEpoch++;
     clearMoveTimer();
+    closeAllModals();
+    clearLog();
     // Strictly stop lobby music during gameplay
     stopAllMusic();
 
@@ -545,9 +589,12 @@ function initGame(onlineIsTestMode = null) {
     turnCount = 0;
     maxSkillTier = 1;
     roundsSinceLastTierUpgrade = 0;
-    nextDrawAt = 5 + Math.floor(Math.random() * 11); // 5-15 turns
-    pendingOnlineDrawPick = false;
-    document.getElementById('game-over-modal').classList.add('hidden');
+    // 5-15 turns. Online the server picks it, so both sides agree.
+    nextDrawAt = onlineFirstDrawAt ?? randomDrawInterval();
+    drawPending = { [BLACK]: false, [WHITE]: false };
+    lastMovedColor = null;
+    resetScoreAcceptance();
+    resetRematchUI();
     document.getElementById('scoring-banner').classList.add('hidden');
     document.querySelector('.controls').style.display = 'flex';
     document.getElementById('btn-return-lobby').classList.remove('hidden');
@@ -580,7 +627,6 @@ function initGame(onlineIsTestMode = null) {
     }
 
     hoveredCell = null;
-    clearLog();
     updateSkillUI();
     updateUI();
     const box = document.getElementById('instruction-box');
@@ -595,7 +641,6 @@ function initGame(onlineIsTestMode = null) {
     }
     // Always redraw immediately so board size changes take effect and stale canvas is cleared
     drawBoard();
-    updateTimerDisplay();
     startMoveTimer();
 }
 
@@ -619,6 +664,8 @@ function drawBoard() {
     const height = canvas.height;
     ctx.clearRect(0, 0, width, height);
 
+    // Leave room for a whole stone at the edge: on small boards stones are bigger than the usual margin
+    padding = Math.max(28, 0.52 * width / (BOARD_SIZE - 1 + 1.04));
     cellSize = (width - 2 * padding) / (BOARD_SIZE - 1);
 
     // Draw lines
@@ -654,11 +701,9 @@ function drawBoard() {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const labels = "ABCDEFGHJKLMNOPQRST"; // Standard Go skipping 'I'
-
     for (let i = 0; i < BOARD_SIZE; i++) {
         // Horizontal labels (Letters A-T) - BOTTOM ONLY
-        const labelX = labels[i];
+        const labelX = COLUMN_LABELS[i];
         const xPos = padding + i * cellSize;
         ctx.fillText(labelX, xPos, height - padding / 2);
 
@@ -1215,51 +1260,6 @@ function drawStone(x, y, color) {
 }
 
 // ====================== Game Logic ======================
-function getNeighbors(x, y) {
-    const neighbors = [];
-    if (x > 0) neighbors.push([x - 1, y]);
-    if (x < BOARD_SIZE - 1) neighbors.push([x + 1, y]);
-    if (y > 0) neighbors.push([x, y - 1]);
-    if (y < BOARD_SIZE - 1) neighbors.push([x, y + 1]);
-    return neighbors;
-}
-
-function getGroup(x, y, currentBoard = board) {
-    const color = currentBoard[x][y];
-    if (color === EMPTY) return { stones: [], liberties: [] };
-
-    const stones = [];
-    const liberties = new Set();
-    const visited = new Set();
-    const queue = [[x, y]];
-    let hasSquatter = false;
-    
-    visited.add(`${x},${y}`);
-
-    while (queue.length > 0) {
-        const [cx, cy] = queue.shift();
-        stones.push([cx, cy]);
-        
-        if (window.isSquatter(cx, cy)) {
-            hasSquatter = true;
-        }
-
-        for (const [nx, ny] of getNeighbors(cx, cy)) {
-            const nColor = currentBoard[nx][ny];
-            const nKey = `${nx},${ny}`;
-            
-            if (nColor === EMPTY) {
-                liberties.add(nKey);
-            } else if (nColor === color && !visited.has(nKey)) {
-                visited.add(nKey);
-                queue.push([nx, ny]);
-            }
-        }
-    }
-
-    return { stones, liberties: Array.from(liberties), hasSquatter };
-}
-
 function calculateScore() {
     let blackTerritory = 0;
     let whiteTerritory = 0;
@@ -1293,360 +1293,173 @@ function calculateScore() {
     };
 }
 
-function cloneBoard(b) {
-    return b.map(row => [...row]);
-}
-
-function boardsEqual(b1, b2) {
-    for (let i = 0; i < BOARD_SIZE; i++) {
-        for (let j = 0; j < BOARD_SIZE; j++) {
-            if (b1[i][j] !== b2[i][j]) return false;
-        }
-    }
-    return true;
-}
-
 function isMyTurn() {
     if (gameMode === 'local') return true;
     return currentPlayer === myColor;
 }
 
-// ====================== Move Application (shared by local & online) ======================
-function isValidMove(x, y, playerColor, currentBoard = board) {
-    if (currentBoard[x][y] !== EMPTY) return false; // Already occupied
+/** Online, a player's hand and hidden stones are nobody else's business. */
+function canSeeSecretsOf(player) {
+    return gameMode !== 'online' || player === myColor;
+}
 
-    const enemyColor = playerColor === BLACK ? WHITE : BLACK;
+function logTypeOf(player) {
+    return player === BLACK ? 'black' : 'white';
+}
 
-    // Check liberties of resulting group (and if it captures anything)
-    const nextBoard = cloneBoard(currentBoard);
-    nextBoard[x][y] = playerColor;
-    let capturesEnemy = false;
-    
-    // Check if it captures enemy (even groups with squatters lose their non-squatter stones)
-    for(const [nx, ny] of getNeighbors(x, y)) {
-        if(nextBoard[nx][ny] === enemyColor) {
-            const enemyGroup = getGroup(nx, ny, nextBoard);
-            if(enemyGroup.liberties.length === 0) {
-                // Capturable if there's at least one non-squatter stone
-                const hasNonSquatter = enemyGroup.stones.some(([sx, sy]) => !window.isSquatter(sx, sy));
-                if (hasNonSquatter || !enemyGroup.hasSquatter) {
-                    capturesEnemy = true;
-                    break;
-                }
-            }
-        }
+function logMove(player, x, y, capturedCount) {
+    const label = coordLabel(x, y);
+    let msg = t(player === BLACK ? 'logBlackPlaced' : 'logWhitePlaced', { col: label[0], row: label.slice(1) });
+    if (capturedCount > 0) msg += t('logCaptured', { count: capturedCount });
+    addLog(msg, logTypeOf(player));
+}
+
+/** Logs a skill together with the cells it was used on. `suffix` adds an outcome. */
+function logSkill(player, skill, cells, suffix = '') {
+    const positions = cells.map(({ x, y }) => coordLabel(x, y)).join(', ');
+    addLog(t('logSkillAt', { player: getPlayerLabel(player), skill: t(skill.nameKey), pos: positions }) + suffix, logTypeOf(player));
+}
+
+// ====================== Turn Flow (shared by local & online) ======================
+function recordHistory() {
+    history.push(cloneBoard(board));
+    if (history.length > 2) history.shift();
+}
+
+/** Ends the current player's turn and hands over to the other side. */
+function switchTurn({ isPass = false } = {}) {
+    const player = currentPlayer;
+
+    // Debuffs on me have done their work, and zones age by one turn
+    skillManager.clearEffects(player);
+    skillManager.decrementEffects(player);
+    checkHandLimit(player);
+
+    lastMovedColor = player;
+    currentPlayer = opponentOf(player);
+    showingTerritory = false;
+    territoryMap = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
+    skillManager.resetTurn(currentPlayer);
+    if (!isPass) turnCount++;
+}
+
+/** Refreshes the screen after a move and starts whatever comes next. */
+function continueGame() {
+    drawBoard();
+    updateUI();
+    checkDrawRound();
+    startMoveTimer();
+}
+
+/** Applies a normal stone placement that has already been checked with getMoveError(). */
+function applyMove(x, y) {
+    consecutivePasses = 0;
+    if (triggerVoidStone(x, y)) return;
+
+    const player = currentPlayer;
+    recordHistory();
+    const captured = placeStone(x, y, player);
+    lastMove = { x, y };
+    lastMovedColor = player;
+
+    playStoneSound();
+    logMove(player, x, y, captured.length);
+
+    // Notify SkillManager of capture for KO Hunter scaling
+    // A KO candidate capture is 1 stone where that stone was a single-stone group.
+    let koCapture = null;
+    if (captured.length === 1) {
+        const prevBoard = history[history.length - 1];
+        const { x: cx, y: cy } = captured[0];
+        if (getGroup(cx, cy, prevBoard).stones.length === 1) koCapture = captured[0];
     }
-    
-    // If it captures, it's not suicide
-    if(capturesEnemy) return true;
-    
-    // If it doesn't capture, check its own liberties
-    const myGroup = getGroup(x, y, nextBoard);
-    if(myGroup.liberties.length === 0 && !myGroup.hasSquatter) {
-        return false; // Suicide (squatter cells keep the group alive)
+    skillManager.notifyCapture(player, captured.length, { x, y }, koCapture);
+
+    if (skillManager.activeEffects.extraMoves[player] > 0) {
+        skillManager.activeEffects.extraMoves[player]--;
+        addLog(t('extraMoveTriggered', { player: getPlayerLabel(player) }), 'system');
+    } else {
+        switchTurn();
     }
-    
-    return true;
+    continueGame();
 }
 
 /**
- * Sweeps the entire board to resolve captures and suicides after complex board manipulations.
- * Used by skills like Flash Move and Excuse Me.
+ * If the current player is stepping on an enemy Void Stone, springs the trap:
+ * the stone materialises, captures what it can, and the turn is forfeited.
+ * Both online clients know every Void Stone, so each works this out by itself.
  */
-function resolveAllCaptures(triggeringPlayer) {
-    const opponentColor = triggeringPlayer === BLACK ? WHITE : BLACK;
-    const allCapturedPositions = [];
-    let capturedOpponent = 0;
-    let capturedPlayer = 0;
+function triggerVoidStone(x, y) {
+    const voidStones = skillManager.activeEffects.voidStones;
+    const idx = voidStones.findIndex(vs => vs.x === x && vs.y === y && vs.owner !== currentPlayer);
+    if (idx === -1) return false;
 
-    // 1. Remove opponent groups with 0 liberties
-    for (let i = 0; i < BOARD_SIZE; i++) {
-        for (let j = 0; j < BOARD_SIZE; j++) {
-            if (board[i][j] === opponentColor) {
-                const group = getGroup(i, j, board);
-                if (group.liberties.length === 0) {
-                    group.stones.forEach(([cx, cy]) => {
-                        if (!window.isSquatter(cx, cy) && board[cx][cy] !== EMPTY) {
-                            board[cx][cy] = EMPTY;
-                            captures[triggeringPlayer]++;
-                            capturedOpponent++;
-                            allCapturedPositions.push({ x: cx, y: cy });
-                        }
-                    });
-                }
-            }
-        }
-    }
+    const tripper = currentPlayer;
+    const { owner } = voidStones.splice(idx, 1)[0];
 
-    // 2. Remove triggeringPlayer groups with 0 liberties (suicide consequence)
-    for (let i = 0; i < BOARD_SIZE; i++) {
-        for (let j = 0; j < BOARD_SIZE; j++) {
-            if (board[i][j] === triggeringPlayer) {
-                const group = getGroup(i, j, board);
-                if (group.liberties.length === 0) {
-                    group.stones.forEach(([cx, cy]) => {
-                        if (!window.isSquatter(cx, cy) && board[cx][cy] !== EMPTY) {
-                            board[cx][cy] = EMPTY;
-                            captures[opponentColor]++;
-                            capturedPlayer++;
-                            allCapturedPositions.push({ x: cx, y: cy });
-                        }
-                    });
-                }
-            }
-        }
-    }
+    const captured = placeStone(x, y, owner);
 
-    return allCapturedPositions;
+    // Self-Destruct: if the void stone has no liberties, it vanishes again
+    const group = board[x][y] === owner ? getGroup(x, y) : null;
+    const selfDestructed = group !== null && group.liberties.length === 0 && !group.hasSquatter;
+    if (selfDestructed) removeStone(x, y);
+
+    playSkillSound('impact');
+    showSkillPopup(t('skillVoidStoneTriggered'), true);
+    skillManager.addTransientHighlight(x, y, {
+        borderColor: 'rgba(150, 100, 255, 0.9)',
+        glowColor: 'rgba(150, 100, 255, 0.6)'
+    });
+
+    let msg = t('logVoidTriggered', { player: getPlayerLabel(tripper), owner: getPlayerLabel(owner), pos: coordLabel(x, y) });
+    if (selfDestructed) msg += t('logVoidSelfDestructed');
+    else if (captured.length > 0) msg += t('logCaptured', { count: captured.length });
+    addLog(msg, 'system');
+
+    recordHistory();
+    switchTurn();
+    continueGame();
+    return true;
 }
-window.resolveAllCaptures = resolveAllCaptures;
 
-function applyMove(x, y) {
-    // --- Void Stone Trigger ---
-    // Check if the move lands on an opponent's void stone
-    if (skillManager.activeEffects.voidStones?.length > 0) {
-        const voidIdx = skillManager.activeEffects.voidStones.findIndex(
-            vs => vs.x === x && vs.y === y && vs.owner !== currentPlayer
-        );
-        if (voidIdx !== -1) {
-            const vs = skillManager.activeEffects.voidStones.splice(voidIdx, 1)[0];
-            const tripper = currentPlayer;
-            const owner = vs.owner;
-            const opponentOfOwner = owner === BLACK ? WHITE : BLACK;
-
-            // Materialize the void stone on the board
-            board[x][y] = owner;
-            playSkillSound('impact');
-
-            // Counter-Kill: capture adjacent enemy groups with no liberties
-            const counterKillPositions = [];
-            for (const [nx, ny] of getNeighbors(x, y)) {
-                if (board[nx][ny] === opponentOfOwner) {
-                    const group = getGroup(nx, ny, board);
-                    if (group.liberties.length === 0) {
-                        group.stones.forEach(([cx, cy]) => {
-                            board[cx][cy] = EMPTY;
-                            captures[owner]++;
-                            counterKillPositions.push({ x: cx, y: cy });
-                        });
-                    }
-                }
-            }
-
-            // Self-Destruct: if the void stone has no liberties, remove it
-            let selfDestructed = false;
-            const voidGroup = getGroup(x, y, board);
-            if (voidGroup.liberties.length === 0) {
-                voidGroup.stones.forEach(([cx, cy]) => {
-                    board[cx][cy] = EMPTY;
-                });
-                selfDestructed = true;
-            }
-
-            // Visual feedback — synchronous and single-cell only
-            showSkillPopup(t('skillVoidStoneTriggered'), true);
-            skillManager.addTransientHighlight(x, y, {
-                borderColor: 'rgba(150, 100, 255, 0.9)',
-                glowColor: 'rgba(150, 100, 255, 0.6)'
-            });
-
-            const ownerLabel = getPlayerLabel(owner);
-            const tripperLabel = getPlayerLabel(tripper);
-            const col = String.fromCharCode(65 + x);
-            const row = BOARD_SIZE - y;
-            const statusMsg = selfDestructed ? 'self-destructed' : `counter-killed ${counterKillPositions.length} stone(s)`;
-            addLog(`${tripperLabel} stepped on ${ownerLabel}'s Void Stone at ${col}${row}! ${statusMsg}. Turn forfeited.`, 'system');
-
-            // Forfeit the tripper's turn
-            history.push(cloneBoard(board));
-            if (history.length > 2) history.shift();
-            skillManager.clearEffects(tripper);
-            skillManager.decrementEffects(tripper);
-            currentPlayer = owner;
-            consecutivePasses = 0;
-            skillManager.resetTurn(currentPlayer);
-            turnCount++;
-            drawBoard();
-            updateUI();
-            updateSkillUI();
-            checkDrawRound();
-
-            return { type: 'void_intercepted', x, y, owner, counterKillPositions, selfDestructed };
-        }
-    }
-
-    const nextBoard = cloneBoard(board);
-    nextBoard[x][y] = currentPlayer;
-    const opponentColor = currentPlayer === BLACK ? WHITE : BLACK;
-    const capturedPositions = [];
-    let capturedCount = 0;
-    for (const [nx, ny] of getNeighbors(x, y)) {
-        if (nextBoard[nx][ny] === opponentColor) {
-            const group = getGroup(nx, ny, nextBoard);
-            if (group.liberties.length === 0) {
-                group.stones.forEach(([cx, cy]) => {
-                    // Squatter cells are immortal — skip them
-                    if (!window.isSquatter(cx, cy)) {
-                        nextBoard[cx][cy] = EMPTY;
-                        capturedCount++;
-                        capturedPositions.push({ x: cx, y: cy });
-                    }
-                });
-            }
-        }
-    }
-
-    // Check for surprise stone detonations
-    if (skillManager.activeEffects.surpriseStones?.length > 0 && capturedPositions.length > 0) {
-        for (const { x: cx, y: cy } of capturedPositions) {
-            const surpriseIdx = skillManager.activeEffects.surpriseStones.findIndex(s => s.x === cx && s.y === cy);
-            if (surpriseIdx !== -1) {
-                const surprised = skillManager.activeEffects.surpriseStones.splice(surpriseIdx, 1)[0];
-                // Detonate: remove all stones in 3×3 area around the surprise stone
-                for (let dx = -1; dx <= 1; dx++) {
-                    for (let dy = -1; dy <= 1; dy++) {
-                        const ex = surprised.x + dx;
-                        const ey = surprised.y + dy;
-                        if (ex >= 0 && ex < BOARD_SIZE && ey >= 0 && ey < BOARD_SIZE && nextBoard[ex][ey] !== EMPTY) {
-                            nextBoard[ex][ey] = EMPTY;
-                            captures[surprised.owner]++;
-                        }
-                    }
-                }
-                // Visual explosion feedback — synchronous so drawBoard renders them
-                showSkillPopup('💥 Surprise!', true);
-                for (let dx2 = -1; dx2 <= 1; dx2++) {
-                    for (let dy2 = -1; dy2 <= 1; dy2++) {
-                        const fx = surprised.x + dx2;
-                        const fy = surprised.y + dy2;
-                        if (fx >= 0 && fx < BOARD_SIZE && fy >= 0 && fy < BOARD_SIZE) {
-                            skillManager.addTransientHighlight(fx, fy, {
-                                borderColor: 'rgba(255, 100, 0, 0.9)',
-                                glowColor: 'rgba(255, 200, 0, 0.7)',
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    history.push(cloneBoard(board));
-    if (history.length > 2) history.shift();
-
-    territoryMap = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
-
-    const isExtraMove = skillManager.activeEffects && skillManager.activeEffects.extraMoves && skillManager.activeEffects.extraMoves[currentPlayer] > 0;
-
-    if (!isExtraMove) {
-        // Clear my active debuffs at the END of my turn before switching
-        skillManager.clearEffects(currentPlayer);
-    }
-
-    board = nextBoard;
-    captures[currentPlayer] += capturedCount;
-    lastMove = { x, y };
-
-    // Log the move
-    const playerLabel = currentPlayer === BLACK ? 'Black' : 'White';
-    const colLetter = String.fromCharCode(65 + x);
-    const rowNumber = BOARD_SIZE - y;
-    let logMsg = `${playerLabel} → ${colLetter}${rowNumber}`;
-    if (capturedCount > 0) logMsg += ` (captured ${capturedCount})`;
-    addLog(logMsg, currentPlayer === BLACK ? 'black' : 'white');
-
-    lastMovedColor = currentPlayer;
-    if (!isExtraMove) {
-        skillManager.decrementEffects(currentPlayer);
-    }
-    
-    // Notify SkillManager of capture for KO Hunter scaling
-    // A KO candidate capture is 1 stone where that stone was a single-stone group.
-    let capturedPos = null;
-    if (capturedCount === 1 && capturedPositions.length === 1) {
-        const { x: cx, y: cy } = capturedPositions[0];
-        const prevBoard = history[history.length - 1];
-        if (prevBoard) {
-            const group = getGroup(cx, cy, prevBoard);
-            if (group.stones.length === 1) {
-                capturedPos = { x: cx, y: cy };
-            }
-        }
-    }
-    skillManager.notifyCapture(currentPlayer, capturedCount, { x, y }, capturedPos);
-
-    checkHandLimit(currentPlayer);
-
-    if (isExtraMove) {
-        skillManager.activeEffects.extraMoves[currentPlayer]--;
-        addLog(t('extraMoveTriggered').replace('{player}', playerLabel), 'system');
-    } else {
-        currentPlayer = opponentColor;
-        consecutivePasses = 0;
-        showingTerritory = false;
-        skillManager.resetTurn(currentPlayer);
-        turnCount++;
-    }
-    
-    playStoneSound();
-    drawBoard();
-    updateUI();
-    updateSkillUI();
-    checkDrawRound();
-    startMoveTimer();
+/** Visual feedback for a captured Surprise stone. */
+function showTrapExplosion(cells) {
+    showSkillPopup(t('surpriseExploded'), true);
+    skillManager.highlightCells(cells, {
+        borderColor: 'rgba(255, 100, 0, 0.9)',
+        glowColor: 'rgba(255, 200, 0, 0.7)',
+    });
 }
 
 /**
  * Checks if a player has exceeded the 3-skill hand limit and drops the oldest if so.
  */
 function checkHandLimit(player) {
-    const hand = skillManager.playerHands[player] || [];
-    if (hand.length > 3) {
-        const droppedSkillId = hand.shift();
-        const meta = skillMeta[droppedSkillId];
-        const skillName = meta ? t(meta.nameKey) : droppedSkillId;
-        addLog(t('skillDropped').replace('{player}', getPlayerLabel(player)).replace('{skill}', skillName), 'system');
-    }
+    const hand = skillManager.playerHands[player];
+    if (hand.length <= 3) return;
+    const droppedSkillId = hand.shift();
+    const params = { player: getPlayerLabel(player), skill: t(skillMeta[droppedSkillId].nameKey) };
+    addLog(t(canSeeSecretsOf(player) ? 'skillDropped' : 'skillDroppedGeneric', params), 'system');
 }
 
-// Used by skills that manage their own board mutations but still need to end the turn
-function finalizeTurn(logMessage, logType, lastX = null, lastY = null) {
-    history.push(cloneBoard(board));
-    if (history.length > 2) history.shift();
-
-    skillManager.clearEffects(currentPlayer);
-
-    if (logMessage) addLog(logMessage, logType || 'system');
-
-    if (lastX !== null && lastY !== null) {
-        lastMove = { x: lastX, y: lastY };
+/** Wraps up a skill on either side, ending the turn if the skill does so. (x, y) is its last target, if any. */
+function finishSkill(endsTurn, x = null, y = null) {
+    if (endsTurn) {
+        recordHistory();
+        lastMove = x === null ? null : { x, y };
+        consecutivePasses = 0;
+        switchTurn();
+        continueGame();
     } else {
-        lastMove = null; // Clear it if the skill doesn't specify a "last move" (e.g. removal)
+        drawBoard();
+        updateUI();
     }
-
-    lastMovedColor = currentPlayer;
-    skillManager.decrementEffects(currentPlayer);
-    
-    checkHandLimit(currentPlayer);
-
-    currentPlayer = currentPlayer === BLACK ? WHITE : BLACK;
-    consecutivePasses = 0;
-    showingTerritory = false;
-    territoryMap = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
-    skillManager.resetTurn(currentPlayer);
-    turnCount++;
-
-    drawBoard();
-    updateUI();
-    updateSkillUI();
-    checkDrawRound();
-    startMoveTimer();
 }
 
 /**
- * Handle success logic after a skill is applied
+ * Handle success logic after the local player has applied a skill
  */
-async function handleSkillApplied(skillId, endsTurn, x = null, y = null) {
+function handleSkillApplied(endsTurn, x = null, y = null) {
     playSkillSound('shimmer');
     
     const box = document.getElementById('instruction-box');
@@ -1656,52 +1469,89 @@ async function handleSkillApplied(skillId, endsTurn, x = null, y = null) {
         box.classList.remove('highlight');
     }
 
-    if (endsTurn) {
-        finalizeTurn(null, null, x, y);
-    } else {
-        drawBoard();
-        updateSkillUI();
-    }
+    finishSkill(endsTurn, x, y);
 }
 
+/** Skips a turn. Losing one to the fog is a penalty, not an offer to end the game. */
+function applyPass({ isFogPenalty = false } = {}) {
+    const player = currentPlayer;
+    recordHistory();
+    if (isFogPenalty) {
+        addLog(t('logFogPenalty', { player: getPlayerLabel(player) }), logTypeOf(player));
+    } else {
+        addLog(t(player === BLACK ? 'logBlackPassed' : 'logWhitePassed'), logTypeOf(player));
+    }
 
-function applyPass() {
-    history.push(cloneBoard(board));
-    if (history.length > 2) history.shift();
-    
-    // Clear my active debuffs
-    skillManager.clearEffects(currentPlayer);
-
-    const playerLabel = currentPlayer === BLACK ? 'Black' : 'White';
-    addLog(`${playerLabel} passed`, currentPlayer === BLACK ? 'black' : 'white');
-
-    skillManager.decrementEffects(currentPlayer);
-    
-    checkHandLimit(currentPlayer);
-
-    currentPlayer = currentPlayer === BLACK ? WHITE : BLACK;
-    skillManager.resetTurn(currentPlayer);
-    consecutivePasses++;
-    updateUI();
+    consecutivePasses = isFogPenalty ? 0 : consecutivePasses + 1;
+    switchTurn({ isPass: true });
 
     if (consecutivePasses >= 2) {
-        clearMoveTimer();
-        gamePhase = 'scoring';
-        showingTerritory = true;
-        document.getElementById('scoring-banner').classList.remove('hidden');
-        document.querySelector('.controls').style.display = 'none';
-
-        calculateScore();
-        drawBoard();
+        enterScoring();
     } else {
+        drawBoard();
+        updateUI();
         startMoveTimer();
     }
 }
 
-function applyResign() {
+function applyResign(loser) {
+    if (gamePhase === 'finished') return;
+    const winner = getPlayerLabel(opponentOf(loser));
+    finishGame('resignation', `<p style="text-align:center; font-size:1.2rem;">${t('winsByResignation', { winner })}</p>`);
+}
+
+/** Resigns the local player: my colour online, whoever is to move on a shared screen. */
+function resignGame() {
+    if (gameMode === 'online') wsSend('resign', {});
+    applyResign(gameMode === 'online' ? myColor : currentPlayer);
+}
+
+// ====================== Scoring Phase ======================
+function enterScoring() {
     clearMoveTimer();
-    const winner = currentPlayer === BLACK ? t('white') : t('black');
-    showModal(t('resignation'), `<p style="text-align:center; font-size:1.2rem;">${t('winsByResignation').replace('{winner}', winner)}</p>`);
+    gamePhase = 'scoring';
+    showingTerritory = true;
+    resetScoreAcceptance();
+    document.getElementById('scoring-banner').classList.remove('hidden');
+    document.querySelector('.controls').style.display = 'none';
+
+    calculateScore();
+    drawBoard();
+    updateUI();
+}
+
+/** The dead-stone marking as a string, to compare what both players are looking at. */
+function getDeadMarks() {
+    return markedDead.map(col => col.map(dead => (dead ? '1' : '0')).join('')).join('');
+}
+
+/** Any change to the marking needs a fresh OK from both sides. */
+function resetScoreAcceptance() {
+    scoreAccepted = { [BLACK]: false, [WHITE]: false };
+    updateScoringUI();
+}
+
+/** Online, the result only stands once both players have accepted the same marking. */
+function acceptScore(player) {
+    scoreAccepted[player] = true;
+    updateScoringUI();
+    if (gameMode !== 'online' || (scoreAccepted[BLACK] && scoreAccepted[WHITE])) applyAcceptScore();
+}
+
+/** Having accepted, I wait for the opponent to accept too, change the marking or resume. */
+function isWaitingForScore() {
+    return gameMode === 'online' && scoreAccepted[myColor];
+}
+
+function updateScoringUI() {
+    const waiting = isWaitingForScore();
+    document.getElementById('btn-accept-score').disabled = waiting;
+    document.getElementById('btn-resume-game').disabled = waiting;
+
+    const statusEl = document.getElementById('scoring-status');
+    const opponentAccepted = gameMode === 'online' && scoreAccepted[opponentOf(myColor)];
+    statusEl.classList.toggle('hidden', !waiting && !opponentAccepted);
+    statusEl.textContent = waiting ? t('scoreWaiting') : opponentAccepted ? t('scoreOpponentAccepted') : '';
 }
 
 function applyMarkDead(x, y) {
@@ -1712,6 +1562,7 @@ function applyMarkDead(x, y) {
         markedDead[cx][cy] = isNowDead;
     });
     
+    resetScoreAcceptance();
     calculateScore();
     drawBoard();
 }
@@ -1731,9 +1582,9 @@ function applyAcceptScore() {
         <p><strong>${t('white')}:</strong> ${score.white.total} ${t('pts')}<br>
         <span class="captures">(${t('territory')}: ${score.white.territory}, ${t('captures')}: ${score.white.captures}, ${t('komi')}: ${score.white.komi})</span></p>
         <div style="height: 15px;"></div>
-        <p style="text-align: center; color: var(--board-color);"><strong>${t('winsBy').replace('{winner}', winner).replace('{margin}', margin)}</strong></p>
+        <p style="text-align: center; color: var(--board-color);"><strong>${t('winsBy', { winner, margin })}</strong></p>
     `;
-    showModal(t('gameOver'), detailsHtml);
+    finishGame('gameOver', detailsHtml);
 }
 
 function applyResumeGame() {
@@ -1745,6 +1596,8 @@ function applyResumeGame() {
     document.getElementById('scoring-banner').classList.add('hidden');
     document.querySelector('.controls').style.display = 'flex';
     drawBoard();
+    updateUI();
+    startMoveTimer();
 }
 
 // ====================== User Interaction (click, buttons) ======================
@@ -1774,13 +1627,15 @@ canvas.addEventListener('click', (e) => {
             if (skillManager.activeSkill && isMyTurn()) {
                 // Skill targeting mode (delegate to manager)
                 (async () => {
+                    const epoch = gameEpoch;
                     const result = await skillManager.handleTargetClick(gridX, gridY, gameMode === 'online', wsSend);
+                    if (epoch !== gameEpoch) return;
                     if (result === true) {
                         // Multi-step skill waiting for next step
                         drawBoard();
                         updateSkillUI();
                     } else if (result.applied) {
-                        await handleSkillApplied(result.skillId, result.endsTurn, gridX, gridY);
+                        handleSkillApplied(result.endsTurn, gridX, gridY);
                     } else if (result.applied === false) {
                         drawBoard();
                         updateSkillUI();
@@ -1801,9 +1656,9 @@ canvas.addEventListener('click', (e) => {
                     playDisallowSound();
                     showSkillPopup(t('fogOverlap'), true);
                     if (gameMode === 'online') {
-                        wsSend('pass', {});
+                        wsSend('pass', { fog: true });
                     }
-                    applyPass();
+                    applyPass({ isFogPenalty: true });
                 } else if (board[gridX][gridY] === EMPTY) {
                     tryPlaceStone(gridX, gridY);
                 } else {
@@ -1811,7 +1666,7 @@ canvas.addEventListener('click', (e) => {
                 }
             }
         } else if (gamePhase === 'scoring') {
-            if (board[gridX][gridY] !== EMPTY) {
+            if (board[gridX][gridY] !== EMPTY && !isWaitingForScore()) {
                 applyMarkDead(gridX, gridY);
                 if (gameMode === 'online') {
                     wsSend('mark_dead', { x: gridX, y: gridY });
@@ -1824,7 +1679,7 @@ canvas.addEventListener('click', (e) => {
 // Cancel skill on right-click or Esc
 canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    if (skillManager.activeSkill) {
+    if (skillManager.activeSkill && !skillManager.isApplyingEffect) {
         skillManager.cancelActiveSkill();
         updateSkillUI();
         drawBoard();
@@ -1832,7 +1687,7 @@ canvas.addEventListener('contextmenu', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && skillManager.activeSkill) {
+    if (e.key === 'Escape' && skillManager.activeSkill && !skillManager.isApplyingEffect) {
         skillManager.cancelActiveSkill();
         hoveredCell = null;
         updateSkillUI();
@@ -2020,119 +1875,40 @@ function showSkillPopup(text, isTrigger = false) {
     }, 2000);
 }
 
+/** Tells the player why a move isn't possible. */
+function rejectMove(reason) {
+    playDisallowSound();
+    const skillKeys = {
+        under_construction: 'skillUnderConstruction',
+        illegal_construction: 'skillIllegalConstruction',
+        no_slacking: 'skillNoSlacking'
+    };
+    if (skillKeys[reason]) showSkillPopup(t('skillTriggered', { skill: t(skillKeys[reason]) }), true);
+}
+
 function tryPlaceStone(x, y) {
-    if (!skillManager.activeSkill && skillManager.activeEffects.underConstruction?.some(site => site.x === x && site.y === y)) {
-        playDisallowSound();
-        showSkillPopup(t('skillUnderConstruction') + '!', true);
+    const error = getMoveError(x, y, currentPlayer);
+    if (error) {
+        rejectMove(error);
         return;
     }
 
-    // Block playing on Illegal Construction zones (opponent's zones)
-    if (!skillManager.activeSkill && skillManager.isPointBlockedByIllegalConstruction(x, y, currentPlayer)) {
-        playDisallowSound();
-        showSkillPopup(t('skillIllegalConstruction') + '!', true);
-        return;
-    }
-
-    // Block owner from playing on their own void stone
-    if (skillManager.activeEffects.voidStones?.some(vs => vs.x === x && vs.y === y && vs.owner === currentPlayer)) {
-        playDisallowSound();
-        return;
-    }
-
-    if (skillManager.activeEffects.noSlacking === currentPlayer) {
-        if (x <= 2 || x >= BOARD_SIZE - 3 || y <= 2 || y >= BOARD_SIZE - 3) {
-            playDisallowSound();
-            playSkillSound('impact');
-            showSkillPopup(t('skillNoSlacking') + ' Triggered!', true);
-            return; // Block placement on or below 3rd line
-        }
-    }
-
-    // Apply "Oops, My Bad" deviation
+    // Apply "Oops, My Bad" deviation: slip to a random neighbouring point where a stone may go
     if (skillManager.activeEffects.oops === currentPlayer) {
-        const validDeviations = [];
-        for (let dx = -1; dx <= 1; dx++) {
-            for (let dy = -1; dy <= 1; dy++) {
-                if (dx === 0 && dy === 0) continue;
-                const nx = x + dx;
-                const ny = y + dy;
-                if (nx >= 0 && nx < BOARD_SIZE && ny >= 0 && ny < BOARD_SIZE && board[nx][ny] === EMPTY) {
-                    validDeviations.push({x: nx, y: ny});
-                }
-            }
-        }
-        if (validDeviations.length > 0) {
-            const randIndex = Math.floor(Math.random() * validDeviations.length);
-            x = validDeviations[randIndex].x;
-            y = validDeviations[randIndex].y;
+        const deviations = squareCells(x - 1, y - 1, 3).filter(c =>
+            (c.x !== x || c.y !== y) && getMoveError(c.x, c.y, currentPlayer) === null);
+        if (deviations.length > 0) {
+            ({ x, y } = deviations[Math.floor(Math.random() * deviations.length)]);
             playSkillSound('impact');
-            showSkillPopup(t('skillOops') + ' Triggered!', true);
+            showSkillPopup(t('skillTriggered', { skill: t('skillOops') }), true);
         }
     }
 
-    const nextBoard = cloneBoard(board);
-    nextBoard[x][y] = currentPlayer;
-    const opponentColor = currentPlayer === BLACK ? WHITE : BLACK;
-    let anyCaptures = false;
-
-    // Check for captures
-    for (const [nx, ny] of getNeighbors(x, y)) {
-        if (nextBoard[nx][ny] === opponentColor) {
-            const group = getGroup(nx, ny, nextBoard);
-            if (group.liberties.length === 0) {
-                anyCaptures = true;
-                group.stones.forEach(([cx, cy]) => {
-                    nextBoard[cx][cy] = EMPTY;
-                });
-            }
-        }
-    }
-
-    // Check for suicide
-    if (!anyCaptures) {
-        const group = getGroup(x, y, nextBoard);
-        if (group.liberties.length === 0) {
-            playDisallowSound();
-            return; // Suicide not allowed
-        }
-    }
-
-    // Check Ko rule
-    if (history.length > 0) {
-        const previousBoard = history[history.length - 1];
-        if (boardsEqual(nextBoard, previousBoard)) {
-            playDisallowSound();
-            return; // Ko rule violation
-        }
-    }
-
-    // Valid move — apply it
-    const moveResult = applyMove(x, y);
-    if (moveResult?.type === 'void_intercepted') {
-        // Send full result payload to the caster so they can apply it directly
-        if (gameMode === 'online') {
-            wsSend('void_stone_triggered', {
-                x: moveResult.x,
-                y: moveResult.y,
-                owner: moveResult.owner,
-                counterKillPositions: moveResult.counterKillPositions,
-                selfDestructed: moveResult.selfDestructed
-            });
-        }
-        return;
-    }
-
-    const box = document.getElementById('instruction-box');
-    if (box) {
-        box.textContent = t('instructionPlaceholder');
-        box.classList.remove('success', 'highlight');
-    }
-
-    // Send to server if online
+    // Send before applying: the move may set off a draw round, and the opponent must hear of the move first
     if (gameMode === 'online') {
         wsSend('move', { x, y });
     }
+    applyMove(x, y);
 }
 
 function updateUI() {
@@ -2156,33 +1932,13 @@ function refreshUI() {
     // Sync Music
     syncLobbyMusic();
     
-    // If a modal is open, we might need to refresh its specific dynamic content
+    updateScoringUI();
+
+    // Texts of open modals that aren't plain data-i18n labels
     const drawModal = document.getElementById('skill-draw-modal');
-    if (drawModal && !drawModal.classList.contains('hidden')) {
-        const playerEl = document.getElementById('draw-modal-player');
-        const player = parseInt(playerEl.getAttribute('data-draw-player'));
-        if (!isNaN(player)) {
-            playerEl.textContent = t('isDrawing').replace('{player}', getPlayerLabel(player));
-        }
-
-        const tierEl = document.getElementById('draw-modal-tier');
-        const roundTier = parseInt(drawModal.getAttribute('data-round-tier'));
-        if (tierEl && !isNaN(roundTier)) {
-            tierEl.textContent = t('drawRoundTier').replace('{tier}', t(`tier${roundTier}`));
-        }
-
-        // Refresh existing cards
-        const cards = drawModal.querySelectorAll('.draw-card');
-        cards.forEach(card => {
-            const skillId = card.getAttribute('data-skill-id');
-            const meta = skillMeta[skillId];
-            if (meta) {
-                card.querySelector('.draw-card-tier').textContent = t('tier1');
-                card.querySelector('.draw-card-name').textContent = t(meta.nameKey);
-                card.querySelector('.draw-card-desc').textContent = t(meta.descKey);
-            }
-        });
-    }
+    const player = parseInt(drawModal.dataset.drawPlayer);
+    if (!isNaN(player)) renderDrawModalTexts(player, parseInt(drawModal.dataset.roundTier));
+    document.querySelectorAll('.draw-card').forEach(renderSkillCard);
 }
 
 // ====================== Game Log ======================
@@ -2209,80 +1965,104 @@ function getPlayerLabel(player) {
 
 // ====================== Skills System ======================
 
-/**
- * Special modal for the KO Hunter skill.
- */
-window.showSoulReaperModal = async function(player, tier) {
-    return showSelectionModal(player, tier, 'soul_reaper');
-};
+function renderSkillCard(card) {
+    const meta = skillMeta[card.dataset.skillId];
+    card.innerHTML = `
+        <div class="draw-card-icon">${meta.icon}</div>
+        <div class="draw-card-tier">${t(`tier${meta.tier}`)}</div>
+        <div class="draw-card-name">${t(meta.nameKey)}</div>
+        <div class="draw-card-desc">${t(meta.descKey)}</div>
+    `;
+}
 
-async function showSelectionModal(player, tier, skillPrefix) {
+/** Adds a skill to a player's hand and tells the online opponent that something was picked. */
+function gainSkill(player, skillId) {
+    skillManager.addSkillToHand(player, skillId);
+    if (gameMode === 'online') wsSend('skill_pick', { player, skillId });
+    updateSkillUI();
+}
+
+/**
+ * Offers skill cards to choose from. The first one clicked goes to the player's
+ * hand; onPicked runs after a brief pause that shows the selection.
+ */
+function showSkillChoices(container, player, options, onPicked) {
+    const epoch = gameEpoch;
+    let picked = false;
+
+    container.replaceChildren(...options.map(skillId => {
+        const card = document.createElement('div');
+        card.className = 'draw-card';
+        card.dataset.skillId = skillId;
+        renderSkillCard(card);
+        card.addEventListener('click', () => {
+            if (picked || epoch !== gameEpoch || gamePhase === 'finished') return;
+            picked = true;
+            card.classList.add('selected');
+            gainSkill(player, skillId);
+            addLog(t('drewLabel', { player: getPlayerLabel(player), skill: t(skillMeta[skillId].nameKey) }), 'system');
+            setTimeout(() => {
+                if (epoch === gameEpoch) onPicked();
+            }, 600);
+        });
+        return card;
+    }));
+}
+
+/** Cashing in KO Hunter or Soul Reaper: pick 1 of 2 skills of the same tier. */
+function showSelectionModal(player, tier, titleKey, descKey) {
     return new Promise((resolve) => {
         const modal = document.getElementById('kohunter-modal');
-        const poolEl = document.getElementById('kohunter-pool');
-        const msgEl = document.getElementById('kohunter-result-msg');
-        const titleEl = modal.querySelector('h2');
+        const texts = { 'kohunter-modal-title': titleKey, 'kohunter-modal-subtitle': descKey };
+        Object.entries(texts).forEach(([id, key]) => {
+            const el = document.getElementById(id);
+            el.textContent = t(key);
+            el.setAttribute('data-i18n', key);
+        });
 
-        if (titleEl) {
-            titleEl.textContent = t(skillPrefix === 'ko_hunter' ? 'skillKOHunter' : 'skillSoulReaper');
-        }
-
+        showSkillChoices(document.getElementById('kohunter-pool'), player, skillManager.getExchangeOptions(player, tier), () => {
+            modal.classList.add('hidden');
+            resolve();
+        });
         modal.classList.remove('hidden');
-        msgEl.classList.add('hidden');
-        poolEl.classList.remove('hidden');
-        poolEl.innerHTML = '';
-
-        const allIds = Object.keys(skillManager.skills);
-        const sameTierIds = allIds.filter(id => {
-            const meta = skillMeta[id];
-            return meta && meta.tier === tier && !id.startsWith('gambler_') && !id.startsWith('ko_hunter_') && !id.startsWith('soul_reaper_');
-        });
-
-        const unowned = sameTierIds.filter(id => !skillManager.playerHasSkill(player, id));
-        let choices = [];
-        if (unowned.length >= 2) {
-            choices = unowned.sort(() => Math.random() - 0.5).slice(0, 2);
-        } else {
-            choices = [...unowned];
-            const pool = sameTierIds.filter(id => !choices.includes(id));
-            const fill = pool.sort(() => Math.random() - 0.5).slice(0, 2 - choices.length);
-            choices = choices.concat(fill);
-        }
-
-        choices.forEach(skillId => {
-            const meta = skillMeta[skillId] || { icon: '✨', nameKey: skillId, descKey: '' };
-            const card = document.createElement('div');
-            card.className = 'draw-card';
-            const tierKey = `tier${meta.tier || 1}`;
-            card.innerHTML = `
-                <div class="draw-card-icon">${meta.icon}</div>
-                <div class="draw-card-tier" data-i18n="${tierKey}">${t(tierKey)}</div>
-                <div class="draw-card-name">${t(meta.nameKey)}</div>
-                <div class="draw-card-desc">${t(meta.descKey)}</div>
-            `;
-            card.addEventListener('click', () => {
-                const allCards = poolEl.querySelectorAll('.draw-card');
-                allCards.forEach(c => c.classList.remove('selected'));
-                card.classList.add('selected');
-
-                skillManager.addSkillToHand(player, skillId);
-                addLog(t('drewLabel').replace('{player}', getPlayerLabel(player)).replace('{skill}', t(meta.nameKey)), 'system');
-                updateSkillUI();
-                if (gameMode === 'online') wsSend('skill_pick', { player, skillId });
-
-                setTimeout(() => {
-                    modal.classList.add('hidden');
-                    resolve(skillId);
-                }, 600);
-            });
-            poolEl.appendChild(card);
-        });
     });
 }
 
 function showKOHunterModal(player, tier) {
-    return showSelectionModal(player, tier, 'ko_hunter');
+    return showSelectionModal(player, tier, 'skillKOHunter', 'skillKOHunterDesc');
 }
+
+function showSoulReaperModal(player, tier) {
+    return showSelectionModal(player, tier, 'skillSoulReaper', 'skillSoulReaperDesc');
+}
+
+// Instructions for each step of using a skill (i18n keys)
+const stepMsgs = {
+    dust_stone: ['skillActive'],
+    dust_stone_medium: ['skillDustStoneMediumStep1'],
+    dust_stone_large: ['skillDustStoneLargeStep1'],
+    dust_stone_giant: ['skillDustStoneGiantStep1'],
+    dust_stone_annihilation: ['skillDustStoneAnnihilationStep1'],
+    under_construction: ['skillUnderConstructionStep1'],
+    illegal_construction: ['skillIllegalConstructionStep1'],
+    triple_kill: ['skillTripleKillStep1', 'skillTripleKillStep2', 'skillTripleKillStep3'],
+    penta_kill: ['skillPentaKillStep1', 'skillPentaKillStep2', 'skillPentaKillStep3', 'skillPentaKillStep4', 'skillPentaKillStep5'],
+    excuse_me: ['skillExcuseMeStep1', 'skillExcuseMeStep2'],
+    flash_move: ['skillFlashMoveStep1', 'skillFlashMoveStep2'],
+    yoink: ['skillYoinkStep1'],
+    double_tap: ['skillDoubleTapStep1', 'skillDoubleTapStep2'],
+    triple_salvo: ['skillTripleSalvoStep1', 'skillTripleSalvoStep2'],
+    surprise: ['skillSurpriseStep1'],
+    void_stone: ['skillVoidStoneStep1'],
+    blindfold: ['skillBlindfoldStep1'],
+    mirage: ['skillMirageStep1'],
+    dibs: ['skillDibsStep1'],
+    deep_mist: ['skillDeepMistStep1'],
+    void_realm: ['skillVoidRealmStep1'],
+    coming_through: ['skillComingThroughStep1'],
+    eternal_night: ['skillEternalNightStep1'],
+    the_squatter: ['skillTheSquatterStep1'],
+};
 
 function updateSkillUI() {
     const handEl = document.getElementById('skill-hand');
@@ -2325,11 +2105,12 @@ function updateSkillUI() {
 
         // Unique logic per skill using global skillMeta
 
-        // Remove duplicate IDs in hand (show each once
+        // Show duplicates as one button with a count
         const uniqueHand = [...new Set(hand)];
         uniqueHand.forEach(skillId => {
             const meta = skillMeta[skillId] || { icon: '✨', nameKey: skillId, descKey: '' };
-            const isActive = skillManager.activeSkill && skillManager.activeSkill.id === skillId;
+            const count = hand.filter(id => id === skillId).length;
+            const isActive = skillManager.activeSkillSourceId === skillId;
             const isUsable = canUse && skillManager.isSkillUsable(skillId, board, currentPlayer);
 
             const btn = document.createElement('button');
@@ -2365,7 +2146,7 @@ function updateSkillUI() {
             btn.innerHTML = `
                 <span class="skill-tier" data-i18n="${tierKey}">${t(tierKey)}</span>
                 <span class="skill-icon">${meta.icon}</span>
-                <span class="skill-name">${t(meta.nameKey)}</span>
+                <span class="skill-name">${t(meta.nameKey)}${count > 1 ? ` ×${count}` : ''}</span>
                 ${progressHtml}
                 <span class="skill-desc">${t(meta.descKey)}</span>
             `;
@@ -2387,40 +2168,8 @@ function updateSkillUI() {
 
     if (statusEl) {
         const activeId = skillManager.activeSkill ? skillManager.activeSkill.id : null;
-        const stepMsgs = {
-            dust_stone:  [t('skillActive')],
-            dust_stone_medium: [t('skillActive')],
-            dust_stone_large: [t('skillActive')],
-            dust_stone_giant: [t('skillActive')],
-            dust_stone_annihilation: [t('skillActive')],
-            under_construction: [t('skillUnderConstructionStep1')],
-            illegal_construction: [t('skillIllegalConstructionStep1')],
-            triple_kill: [
-                t('skillTripleKillStep1'),
-                t('skillTripleKillStep2'),
-                t('skillTripleKillStep3')
-            ],
-            penta_kill: [
-                t('skillPentaKillStep1'),
-                t('skillPentaKillStep2'),
-                t('skillPentaKillStep3'),
-                t('skillPentaKillStep4'),
-                t('skillPentaKillStep5')
-            ],
-            excuse_me:   [t('skillExcuseMeStep1'), t('skillExcuseMeStep2')],
-            flash_move:  [t('skillFlashMoveStep1'), t('skillFlashMoveStep2')],
-            yoink:       [t('skillYoinkStep1')],
-            double_tap:  [t('skillDoubleTapStep1'), t('skillDoubleTapStep2')],
-            triple_salvo:[t('skillTripleSalvoStep1'), t('skillTripleSalvoStep2')],
-            mirage:      [t('skillMirageStep1')],
-            dibs:        [t('skillDibsStep1')],
-            deep_mist:   [t('skillDeepMistStep1')],
-            void_realm:  [t('skillVoidRealmStep1')],
-            coming_through: [t('skillComingThroughStep1')],
-            eternal_night: [t('skillEternalNightStep1')],
-        };
         if (activeId && stepMsgs[activeId]) {
-            const msg = stepMsgs[activeId][(skillManager.skillStep - 1)] || '';
+            const msg = t(stepMsgs[activeId][skillManager.skillStep - 1]);
             statusEl.textContent = msg;
             statusEl.classList.remove('hidden');
             
@@ -2452,43 +2201,40 @@ function updateSkillUI() {
     }
 }
 
+/** Whether I may act on the board or use a skill right now. */
+function canAct() {
+    return isMyTurn() && gamePhase === 'playing' && !skillManager.isApplyingEffect;
+}
+
 function handleSkillButtonClick(skillId) {
-    if (!isMyTurn() || skillManager.skillUsedThisTurn[currentPlayer] || gamePhase !== 'playing') return;
+    if (!canAct() || skillManager.skillUsedThisTurn[currentPlayer]) return;
     if (!skillManager.playerHasSkill(currentPlayer, skillId)) return;
 
-    // Skills that need confirmation first
-    const confirmSkills = { no_slacking: true, oops: true };
-    if (confirmSkills[skillId]) {
-        const skill = skillManager.getSkillById(skillId);
-        const nameKey = skill ? skill.nameKey : skillId;
-        const descKey = skill ? skill.descKey : '';
-        const title = t(nameKey);
-        const msg = `<p>${t(descKey)}</p><p style="margin-top: 10px;"><strong>${t('useSkillQuery')}</strong></p>`;
-        showConfirm(title, msg, async () => {
-            const result = await skillManager.toggleSkill(skillId, gameMode === 'online', wsSend);
-            if (result.applied) {
-                await handleSkillApplied(result.skillId, result.endsTurn);
-            }
-            addLog(t('usedLabel').replace('{player}', getPlayerLabel(currentPlayer)).replace('{skill}', t(nameKey)), 'system');
-            updateSkillUI();
-            drawBoard();
+    // Skills without a target step take effect at once, so ask first
+    if (['no_slacking', 'oops'].includes(skillId)) {
+        const { nameKey, descKey } = skillManager.getSkillById(skillId);
+        showConfirm(nameKey, [descKey, 'useSkillQuery'], () => {
+            if (canAct()) activateSkill(skillId);
         });
         return;
     }
+    activateSkill(skillId);
+}
 
-    (async () => {
-        const result = await skillManager.toggleSkill(skillId, gameMode === 'online', wsSend);
-        if (result.applied) {
-            await handleSkillApplied(result.skillId, result.endsTurn);
-        }
-        // log activation for targeting skills
-        if (skillManager.activeSkill) {
-            const skill = skillManager.getSkillById(skillId);
-            if (skill) addLog(t('activatedLabel').replace('{player}', getPlayerLabel(currentPlayer)).replace('{skill}', t(skill.nameKey)), 'system');
-        }
-        updateSkillUI();
-        drawBoard();
-    })();
+/** Uses a skill card, or starts/cancels targeting if it needs a target. */
+async function activateSkill(skillId) {
+    const player = currentPlayer;
+    const epoch = gameEpoch;
+    const result = await skillManager.toggleSkill(skillId, gameMode === 'online', wsSend);
+    if (epoch !== gameEpoch) return;
+
+    if (result.applied || skillManager.activeSkill) {
+        const key = result.applied ? 'usedLabel' : 'activatedLabel';
+        addLog(t(key, { player: getPlayerLabel(player), skill: t(skillManager.getSkillById(skillId).nameKey) }), 'system');
+    }
+    if (result.applied) handleSkillApplied(result.endsTurn);
+    updateSkillUI();
+    drawBoard();
 }
 
 // ====================== Draw Round ======================
@@ -2496,126 +2242,128 @@ function handleSkillButtonClick(skillId) {
 let maxSkillTier = 1;
 let roundsSinceLastTierUpgrade = 0;
 
+function randomDrawInterval() {
+    return 5 + Math.floor(Math.random() * 11); // 5-15 turns
+}
+
 function checkDrawRound() {
-    if (gamePhase !== 'playing') return;
-    if (document.getElementById('test-mode-toggle').checked) return; // Skip in Test Mode
-    if (turnCount < nextDrawAt) return;
+    if (gamePhase !== 'playing' || window.isTestMode || turnCount < nextDrawAt) return;
+    // Online, only the player who just moved triggers the draw and notifies the opponent
+    if (gameMode === 'online' && lastMovedColor !== myColor) return;
 
     // Schedule next draw
-    const cooldown = 5 + Math.floor(Math.random() * 11); // 5-15 turns
-    nextDrawAt = turnCount + cooldown;
+    nextDrawAt = turnCount + randomDrawInterval();
 
     // Randomized Tier for this round
     const roundTier = Math.floor(Math.random() * maxSkillTier) + 1;
 
+    if (gameMode === 'online') wsSend('draw_round', { nextDrawAt, roundTier });
+    beginDrawRound(roundTier);
+}
+
+function beginDrawRound(roundTier) {
+    gamePhase = 'drawing';
+    drawPending = { [BLACK]: true, [WHITE]: true };
+    startMoveTimer(); // Nobody's clock runs while they are still picking
+
     if (gameMode === 'online') {
-        // Only the player who just moved triggers the draw and notifies the opponent
-        if (lastMovedColor !== myColor) return;
-        gamePhase = 'drawing';
-        wsSend('draw_round', { nextDrawAt: nextDrawAt, roundTier: roundTier });
+        // Both pick at the same time, each on their own screen
         showDrawModal(myColor, roundTier, () => {
-            finishDrawRound();
+            wsSend('draw_done', {});
+            completeDraw(myColor);
         });
     } else {
         // Local: Black draws first, then White
-        gamePhase = 'drawing';
         showDrawModal(BLACK, roundTier, () => {
             showDrawModal(WHITE, roundTier, () => {
-                finishDrawRound();
+                completeDraw(BLACK);
+                completeDraw(WHITE);
             });
         });
     }
 }
 
-function finishDrawRound() {
-    gamePhase = 'playing';
-    updateSkillUI();
-    drawBoard();
-    startMoveTimer();
-    
-    // 20% chance to increase max tier, or guaranteed after 5 rounds
-    // In online mode, let Black decide to keep it in sync
-    const shouldRoll = gameMode !== 'online' || myColor === BLACK;
-    if (shouldRoll && maxSkillTier < 5) {
-        roundsSinceLastTierUpgrade++;
-        const upgradeGuaranteed = roundsSinceLastTierUpgrade >= 5;
-        
-        if (upgradeGuaranteed || Math.random() < 0.2) {
-            maxSkillTier++;
-            roundsSinceLastTierUpgrade = 0;
-            const tierName = t(`tier${maxSkillTier}`);
-            addLog(t('maxTierIncreased').replace('{tier}', tierName), 'system');
-            
-            if (gameMode === 'online') {
-                wsSend('game_state_sync', { 
-                    maxSkillTier: maxSkillTier,
-                    roundsSinceLastTierUpgrade: roundsSinceLastTierUpgrade
-                });
-            }
-        }
+/** A player is done picking: from here on their clock may run again. */
+function completeDraw(player) {
+    if (!drawPending[player]) return;
+    drawPending[player] = false;
+
+    const isDoneHere = gameMode === 'online' ? player === myColor : !drawPending[BLACK] && !drawPending[WHITE];
+    if (isDoneHere && gamePhase === 'drawing') {
+        gamePhase = 'playing';
+        updateSkillUI();
+        drawBoard();
+        rollTierUpgrade();
     }
+    if (currentPlayer === player) startMoveTimer();
+}
+
+/** 20% chance to increase the max tier after a draw round, or guaranteed after 5 rounds. */
+function rollTierUpgrade() {
+    // In online mode, let Black decide to keep it in sync
+    if ((gameMode === 'online' && myColor !== BLACK) || maxSkillTier >= 5) return;
+
+    roundsSinceLastTierUpgrade++;
+    if (roundsSinceLastTierUpgrade < 5 && Math.random() >= 0.2) return;
+
+    maxSkillTier++;
+    roundsSinceLastTierUpgrade = 0;
+    addLog(t('maxTierIncreased', { tier: t(`tier${maxSkillTier}`) }), 'system');
+    if (gameMode === 'online') wsSend('game_state_sync', { maxSkillTier, roundsSinceLastTierUpgrade });
+}
+
+function renderDrawModalTexts(player, roundTier) {
+    document.getElementById('draw-modal-player').textContent = t('isDrawing', { player: getPlayerLabel(player) });
+    document.getElementById('draw-modal-tier').textContent = t('drawRoundTier', { tier: t(`tier${roundTier}`) });
 }
 
 function showDrawModal(player, roundTier, onComplete) {
     const modal = document.getElementById('skill-draw-modal');
-    const playerEl = document.getElementById('draw-modal-player');
-    const tierEl = document.getElementById('draw-modal-tier');
     const cardsEl = document.getElementById('draw-cards');
 
-    const options = skillManager.getDrawOptions(player, 3, roundTier);
-    const playerLabel = getPlayerLabel(player);
-    
-    playerEl.textContent = t('isDrawing').replace('{player}', playerLabel);
-    playerEl.setAttribute('data-draw-player', player); // Mark who's drawing for refresh
-    modal.setAttribute('data-round-tier', roundTier); // Mark tier for refresh
-    
-    if (tierEl) {
-        tierEl.textContent = t('drawRoundTier').replace('{tier}', t(`tier${roundTier}`));
-    }
+    // Remembered so the texts can be redone when the language changes
+    modal.dataset.drawPlayer = player;
+    modal.dataset.roundTier = roundTier;
+    renderDrawModalTexts(player, roundTier);
 
-    cardsEl.innerHTML = '';
-
-
-    if (options.length === 0) {
-        // Player has all skills – skip
+    showSkillChoices(cardsEl, player, skillManager.getDrawOptions(player, 3, roundTier), () => {
         modal.classList.add('hidden');
-        if (onComplete) onComplete();
-        return;
-    }
-
-    options.forEach(skillId => {
-        const meta = skillMeta[skillId] || { icon: '✨', nameKey: skillId, descKey: '' };
-        const card = document.createElement('div');
-        card.className = 'draw-card';
-        card.setAttribute('data-skill-id', skillId); // For refresh
-        const tierKey = `tier${meta.tier || 1}`;
-        card.innerHTML = `
-            <div class="draw-card-icon">${meta.icon}</div>
-            <div class="draw-card-tier">${t(tierKey)}</div>
-            <div class="draw-card-name">${t(meta.nameKey)}</div>
-            <div class="draw-card-desc">${t(meta.descKey)}</div>
-        `;
-        card.addEventListener('click', () => {
-            // Prevent double-pick
-            cardsEl.querySelectorAll('.draw-card').forEach(c => c.style.pointerEvents = 'none');
-            card.classList.add('selected');
-
-            skillManager.addSkillToHand(player, skillId);
-            addLog(t('drewLabel').replace('{player}', getPlayerLabel(player)).replace('{skill}', t(meta.nameKey)), 'system');
-
-            if (gameMode === 'online') {
-                wsSend('skill_pick', { player, skillId });
-            }
-
-            setTimeout(() => {
-                modal.classList.add('hidden');
-                if (onComplete) onComplete();
-            }, 600); // brief pause to show selection
-        });
-        cardsEl.appendChild(card);
+        onComplete();
     });
+    // Stop the countdown as soon as a card is chosen
+    cardsEl.querySelectorAll('.draw-card').forEach(card => card.addEventListener('click', clearDrawTimer));
 
     modal.classList.remove('hidden');
+    startDrawTimer(() => {
+        // Out of time: pick one at random
+        const cards = cardsEl.querySelectorAll('.draw-card');
+        cards[Math.floor(Math.random() * cards.length)].click();
+    });
+}
+
+/** Games with a clock also limit how long a player may think about which card to pick. */
+function startDrawTimer(onExpire) {
+    clearDrawTimer();
+    const el = document.getElementById('draw-timer');
+    el.classList.toggle('hidden', moveTimerSeconds === null);
+    if (moveTimerSeconds === null) return;
+
+    const deadline = Date.now() + DRAW_TIME_LIMIT * 1000;
+    const tick = () => {
+        const secondsLeft = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        el.textContent = `⏱ ${secondsLeft}`;
+        if (secondsLeft === 0) {
+            clearDrawTimer();
+            onExpire();
+        }
+    };
+    tick();
+    drawTimerIntervalId = setInterval(tick, 250);
+}
+
+function clearDrawTimer() {
+    clearInterval(drawTimerIntervalId);
+    drawTimerIntervalId = null;
 }
 
 /**
@@ -2623,6 +2371,7 @@ function showDrawModal(player, roundTier, onComplete) {
  */
 function showGamblerModal(player, tier) {
     return new Promise((resolve) => {
+        const epoch = gameEpoch;
         const modal = document.getElementById('gambler-modal');
         const optionsEl = document.getElementById('gambler-options');
         const conversionEl = document.getElementById('gambler-conversion-pool');
@@ -2634,121 +2383,53 @@ function showGamblerModal(player, tier) {
         modal.classList.remove('hidden');
         optionsEl.classList.remove('hidden');
         conversionEl.classList.add('hidden');
-        msgEl.classList.add('hidden');
         msgEl.className = 'gambler-result-msg hidden';
         luckBtn.style.display = (tier >= 5) ? 'none' : '';
-        luckBtn.disabled = (tier >= 5); // Fallback
 
-        const closeAfterDelay = (delay = 1500) => {
-            setTimeout(() => {
-                modal.classList.add('hidden');
-                updateSkillUI();
-                resolve();
-            }, delay);
+        const close = () => {
+            modal.classList.add('hidden');
+            resolve();
         };
 
         // --- Try Your Luck ---
         luckBtn.onclick = () => {
             const success = Math.random() < 0.5;
+            const newTier = success ? tier + 1 : tier - 1;
+            const outcomeKey = success ? 'gamblerLuckSuccess' : newTier > 0 ? 'gamblerLuckFail' : 'gamblerLuckPoof';
+            if (newTier > 0) gainSkill(player, `gambler_${newTier}`);
+
             optionsEl.classList.add('hidden');
-            msgEl.classList.remove('hidden');
-            
-            if (success) {
-                const nextTier = tier + 1;
-                skillManager.addSkillToHand(player, `gambler_${nextTier}`);
-                msgEl.textContent = t('gamblerLuckSuccess').replace('{tier}', t(`tier${nextTier}`));
-                msgEl.classList.add('success');
-                addLog(t('logSkillImpact').replace('{outcome}', msgEl.textContent), 'system');
-                if (gameMode === 'online') wsSend('skill_pick', { player, skillId: `gambler_${nextTier}` });
-            } else {
-                if (tier > 1) {
-                    const prevTier = tier - 1;
-                    skillManager.addSkillToHand(player, `gambler_${prevTier}`);
-                    msgEl.textContent = t('gamblerLuckFail').replace('{tier}', t(`tier${prevTier}`));
-                    msgEl.classList.add('fail');
-                    if (gameMode === 'online') wsSend('skill_pick', { player, skillId: `gambler_${prevTier}` });
-                } else {
-                    msgEl.textContent = t('gamblerLuckPoof');
-                    msgEl.classList.add('fail');
-                }
-                addLog(t('logSkillImpact').replace('{outcome}', msgEl.textContent), 'system');
-            }
-            closeAfterDelay();
+            msgEl.textContent = t(outcomeKey, { tier: t(`tier${newTier}`) });
+            msgEl.className = `gambler-result-msg ${success ? 'success' : 'fail'}`;
+            addLog(t('logSkillImpact', { outcome: msgEl.textContent }), 'system');
+            setTimeout(() => {
+                if (epoch === gameEpoch) close();
+            }, 1500);
         };
 
         // --- Convert ---
         convertBtn.onclick = () => {
             optionsEl.classList.add('hidden');
             conversionEl.classList.remove('hidden');
-            conversionEl.innerHTML = '';
-
-            // Get 2 random skills of the SAME TIER
-            const allIds = Object.keys(skillManager.skills);
-            let availableSameTier = allIds.filter(id => {
-                const meta = skillMeta[id];
-                return meta && meta.tier === tier && !id.startsWith('gambler_');
-            });
-
-            // Filter for unowned if possible
-            const unownedSameTier = availableSameTier.filter(id => !skillManager.playerHasSkill(player, id));
-            
-            // Selection logic:
-            // 1. If 2+ unowned skills of this tier exist, pick 2 random unowned.
-            // 2. If <2 unowned exist, pick all unowned and fill with random owned of SAME TIER.
-            let options = [];
-            if (unownedSameTier.length >= 2) {
-                options = unownedSameTier.sort(() => Math.random() - 0.5).slice(0, 2);
-            } else {
-                // Take all unowned, fill rest from availableSameTier
-                options = [...unownedSameTier];
-                const pool = availableSameTier.filter(id => !options.includes(id));
-                const fill = pool.sort(() => Math.random() - 0.5).slice(0, 2 - options.length);
-                options = options.concat(fill);
-            }
-
-            options.forEach(skillId => {
-                const meta = skillMeta[skillId] || { icon: '✨', nameKey: skillId, descKey: '' };
-                const card = document.createElement('div');
-                card.className = 'draw-card';
-                const tierKey = `tier${meta.tier || 1}`;
-                card.innerHTML = `
-                    <div class="draw-card-icon">${meta.icon}</div>
-                    <div class="draw-card-tier">${t(tierKey)}</div>
-                    <div class="draw-card-name">${t(meta.nameKey)}</div>
-                    <div class="draw-card-desc">${t(meta.descKey)}</div>
-                `;
-                card.onclick = () => {
-                    skillManager.addSkillToHand(player, skillId);
-                    addLog(t('drewLabel').replace('{player}', getPlayerLabel(player)).replace('{skill}', t(meta.nameKey)), 'system');
-                    if (gameMode === 'online') wsSend('skill_pick', { player, skillId });
-                    modal.classList.add('hidden');
-                    updateSkillUI();
-                    resolve();
-                };
-                conversionEl.appendChild(card);
-            });
+            showSkillChoices(conversionEl, player, skillManager.getExchangeOptions(player, tier), close);
         };
     });
 }
 
 // ====================== Button Event Listeners ======================
 document.getElementById('btn-pass').addEventListener('click', () => {
-    if (!isMyTurn()) return;
-    showConfirm(t('pass'), t('confirmPass'), () => {
-        applyPass();
+    if (!canAct()) return;
+    showConfirm('pass', ['confirmPass'], () => {
+        if (!canAct()) return;
         if (gameMode === 'online') {
             wsSend('pass', {});
         }
+        applyPass();
     });
 });
 
 document.getElementById('btn-resign').addEventListener('click', () => {
-    showConfirm(t('resign'), t('confirmResign'), () => {
-        applyResign();
-        if (gameMode === 'online') {
-            wsSend('resign', {});
-        }
-    });
+    showConfirm('resign', ['confirmResign'], resignGame);
 });
 
 document.getElementById('btn-territory').addEventListener('click', () => {
@@ -2758,24 +2439,29 @@ document.getElementById('btn-territory').addEventListener('click', () => {
 });
 
 document.getElementById('btn-accept-score').addEventListener('click', () => {
-    applyAcceptScore();
+    if (gamePhase !== 'scoring' || isWaitingForScore()) return;
     if (gameMode === 'online') {
-        wsSend('accept_score', {});
+        wsSend('accept_score', { marks: getDeadMarks() });
     }
+    acceptScore(gameMode === 'online' ? myColor : currentPlayer);
 });
 
 document.getElementById('btn-resume-game').addEventListener('click', () => {
-    applyResumeGame();
+    if (gamePhase !== 'scoring' || isWaitingForScore()) return;
     if (gameMode === 'online') {
         wsSend('resume_game', {});
     }
+    applyResumeGame();
 });
 
 function returnToLobby() {
+    gameEpoch++;
+    gamePhase = 'finished';
     clearMoveTimer();
-    if (ws) { ws.close(); ws = null; }
+    closeAllModals();
+    skillManager.resetAll();
+    disconnect();
     document.getElementById('game-container').classList.add('hidden');
-    document.getElementById('game-over-modal').classList.add('hidden');
     document.getElementById('lobby').classList.remove('hidden');
     document.getElementById('btn-return-lobby').classList.add('hidden');
     showLobbySection('lobby-menu');
@@ -2784,23 +2470,33 @@ function returnToLobby() {
 }
 
 document.getElementById('btn-play-again').addEventListener('click', () => {
-    document.getElementById('game-over-modal').classList.add('hidden');
     if (gameMode === 'online') {
-        if (ws) {
-            wsSend('pass', {}); // As a proxy to let the other person know or simply let them click Play Again too.
-        }
+        // The server starts the next game once both players have asked for it
+        wsSend('rematch', {});
+        document.getElementById('btn-play-again').disabled = true;
+        setRematchStatus('rematchWaiting');
+        return;
     }
     initGame();
 });
 
+function setRematchStatus(key) {
+    const el = document.getElementById('rematch-status');
+    el.textContent = t(key);
+    el.setAttribute('data-i18n', key);
+    el.classList.remove('hidden');
+}
+
+function resetRematchUI() {
+    document.getElementById('rematch-status').classList.add('hidden');
+    const btn = document.getElementById('btn-play-again');
+    btn.disabled = false;
+    btn.classList.remove('hidden');
+}
+
 document.getElementById('btn-return-lobby').addEventListener('click', () => {
-    if (gamePhase === 'playing' && turnCount > 1) {
-        showConfirm(t('resign'), t('confirmLobbyResign'), () => {
-            applyResign();
-            if (gameMode === 'online') {
-                wsSend('resign', {});
-            }
-        });
+    if ((gamePhase === 'playing' || gamePhase === 'drawing') && turnCount > 1) {
+        showConfirm('resign', ['confirmLobbyResign'], resignGame);
     } else {
         returnToLobby();
     }
@@ -2827,16 +2523,21 @@ document.getElementById('btn-close-log').addEventListener('click', () => {
 });
 
 // ====================== Modals ======================
-function showConfirm(titleKey, messageKey, onConfirm) {
+/** Asks for confirmation. Takes i18n keys, one per line of the message. */
+function showConfirm(titleKey, messageKeys, onConfirm) {
     const modal = document.getElementById('confirm-modal');
     const titleEl = document.getElementById('confirm-modal-title');
     const bodyEl = document.getElementById('confirm-modal-body');
 
     titleEl.textContent = t(titleKey);
     titleEl.setAttribute('data-i18n', titleKey);
-    
-    bodyEl.innerHTML = t(messageKey);
-    bodyEl.setAttribute('data-i18n-html', messageKey);
+
+    bodyEl.replaceChildren(...messageKeys.map(key => {
+        const line = document.createElement('p');
+        line.textContent = t(key);
+        line.setAttribute('data-i18n', key);
+        return line;
+    }));
     
     const btnYes = document.getElementById('btn-confirm-yes');
     const btnNo = document.getElementById('btn-confirm-no');
@@ -2890,9 +2591,10 @@ document.getElementById('select-skill-test').addEventListener('change', (e) => {
     const skillId = e.target.value;
     if (!skillId) return;
 
-    skillManager.addSkillToHand(currentPlayer, skillId);
-    addLog(t('drewLabel').replace('{player}', getPlayerLabel(currentPlayer)).replace('{skill}', t(skillManager.skills[skillId].nameKey)), 'system');
-    updateSkillUI();
+    // Online the hand on screen is always mine, whoever is to move
+    const player = gameMode === 'online' ? myColor : currentPlayer;
+    gainSkill(player, skillId);
+    addLog(t('drewLabel', { player: getPlayerLabel(player), skill: t(skillManager.skills[skillId].nameKey) }), 'system');
     
     // Hide and reset select
     e.target.selectedIndex = 0;

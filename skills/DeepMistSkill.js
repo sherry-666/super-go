@@ -13,7 +13,7 @@ class DeepMistSkill extends BaseSkill {
             skillManager.activeEffects.blindfolds = [];
         }
         
-        // Add fog effect: 8x8 area, 6 turns duration
+        // Add fog effect: 8x8 area, 2 turns duration
         // Owner is the current player (the one who cast it)
         skillManager.activeEffects.blindfolds.push({
             x: targetX,

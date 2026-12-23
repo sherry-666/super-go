@@ -3,24 +3,15 @@ class DustStoneSkill extends BaseSkill {
         super('dust_stone', 'skillDustStone', 'skillDustStoneDesc', SkillTier.TIER1);
     }
 
-    isValidTarget(x, y, step, selectedCell) {
-        if (window.isSquatter(x, y)) return false;
-        const opponentColor = currentPlayer === BLACK ? WHITE : BLACK;
-        return board[x][y] === opponentColor;
+    isValidTarget(x, y, step, selectionHistory) {
+        return board[x][y] === opponentOf(currentPlayer) && !isSquatter(x, y);
     }
 
-    applyEffect(step, targetX, targetY, selectedCell, manager) {
-        board[targetX][targetY] = EMPTY;
-        captures[currentPlayer]++;
-        if (typeof drawBoard === 'function') {
-            drawBoard();
-        }
-        if (manager && typeof manager.addTransientHighlight === 'function') {
-            manager.addTransientHighlight(targetX, targetY, {
-                borderColor: 'rgba(0, 100, 255, 0.9)',
-                glowColor: 'rgba(0, 100, 255, 0.6)',
-                isDotted: true
-            });
-        }
+    applyEffect(step, targetX, targetY, selectionHistory, manager) {
+        const removed = destroyStones([{ x: targetX, y: targetY }]);
+        drawBoard();
+        manager.highlightCells(removed, HighlightStyle.REMOVED);
     }
 }
+
+window.DustStoneSkill = DustStoneSkill;

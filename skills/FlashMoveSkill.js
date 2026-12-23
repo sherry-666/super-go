@@ -8,96 +8,33 @@ class FlashMoveSkill extends BaseSkill {
     }
 
     getHighlightStyle(step) {
-        if (step === 1) {
-            return {
-                borderColor: 'rgba(100, 180, 255, 0.9)', // Blue for selecting own stone
-                glowColor: 'rgba(100, 180, 255, 0.6)'
-            };
-        }
-        return super.getHighlightStyle(step);
+        return step === 1 ? HighlightStyle.OWN_STONE : super.getHighlightStyle(step);
     }
 
     isValidTarget(x, y, step, selectionHistory) {
-        if (window.isSquatter(x, y)) return false;
         if (step === 1) {
-            return board[x][y] === currentPlayer;
-        } else if (step === 2 && selectionHistory && selectionHistory[0]) {
-            const selectedCell = selectionHistory[0];
-            if (board[x][y] !== EMPTY) return false;
-            
-            // Blocked by Illegal Construction
-            if (window.skillManager && window.skillManager.isPointBlockedByIllegalConstruction(x, y, currentPlayer)) {
-                return false;
-            }
-
-            if (!this.isInFlashRange(selectedCell.x, selectedCell.y, x, y)) return false;
-
-            // Simulate the move on a scratch board to check for 禁点 (suicide)
-            const testBoard = board.map(col => col.slice());
-            testBoard[selectedCell.x][selectedCell.y] = EMPTY;
-            testBoard[x][y] = currentPlayer;
-
-            const opponentColor = currentPlayer === BLACK ? WHITE : BLACK;
-
-            // First, resolve any opponent captures that would occur
-            let anyCaptures = false;
-            const neighbors = [[x-1,y],[x+1,y],[x,y-1],[x,y+1]];
-            for (const [nx, ny] of neighbors) {
-                if (nx >= 0 && nx < testBoard.length && ny >= 0 && ny < testBoard.length) {
-                    if (testBoard[nx][ny] === opponentColor) {
-                        const group = getGroup(nx, ny, testBoard);
-                        if (group.liberties.length === 0) {
-                            anyCaptures = true;
-                            group.stones.forEach(([cx, cy]) => {
-                                testBoard[cx][cy] = EMPTY;
-                            });
-                        }
-                    }
-                }
-            }
-
-            // If any captures happened, the move is valid (captures always give liberty)
-            if (anyCaptures) return true;
-
-            // Otherwise check if the moved stone itself would have any liberties (suicide rule)
-            const movedGroup = getGroup(x, y, testBoard);
-            return movedGroup.liberties.length > 0;
+            return board[x][y] === currentPlayer && !isSquatter(x, y);
         }
-        return false;
+        const from = selectionHistory[0];
+        if (board[x][y] !== EMPTY || !this.isInFlashRange(from.x, from.y, x, y)) return false;
+        if (window.skillManager.isAreaBlocked(x, y, currentPlayer)) return false;
+
+        // Simulate the move on a scratch board to check for 禁点 (suicide)
+        const withoutStone = cloneBoard(board);
+        withoutStone[from.x][from.y] = EMPTY;
+        return !simulatePlacement(x, y, currentPlayer, withoutStone).isSuicide;
     }
 
-    async applyEffect(step, targetX, targetY, selectionHistory, manager) {
-        const selectedCell = selectionHistory[0];
-        const x1 = selectedCell.x, y1 = selectedCell.y;
-        const x2 = targetX, y2 = targetY;
-        const p = currentPlayer;
-        const opponentColor = p === BLACK ? WHITE : BLACK;
+    applyEffect(step, targetX, targetY, selectionHistory, manager) {
+        const target = { x: targetX, y: targetY };
+        swapCells(selectionHistory[0], target);
 
-        board[x2][y2] = board[x1][y1];
-        board[x1][y1] = EMPTY;
         // Resolve captures and suicides on the whole board
-        const allCaptured = window.resolveAllCaptures(p);
+        const captured = resolveAllCaptures(currentPlayer);
 
-        // Immediately redraw board so the opponent sees the skill effect right away
-        if (typeof drawBoard === 'function') {
-            drawBoard();
-        }
-
-        // Highlight the stone's new location
-        if (manager && typeof manager.addTransientHighlight === 'function') {
-            manager.addTransientHighlight(x2, y2, {
-                borderColor: 'rgba(100, 180, 255, 0.9)',
-                glowColor: 'rgba(100, 180, 255, 0.6)'
-            });
-            // Highlight captured stones with dotted circle
-            allCaptured.forEach(({ x, y }) => {
-                manager.addTransientHighlight(x, y, {
-                    borderColor: 'rgba(0, 100, 255, 0.9)',
-                    glowColor: 'rgba(0, 100, 255, 0.6)',
-                    isDotted: true
-                });
-            });
-        }
+        drawBoard();
+        manager.highlightCells([target], HighlightStyle.OWN_STONE);
+        manager.highlightCells(captured, HighlightStyle.REMOVED);
     }
 
     isInFlashRange(fromX, fromY, toX, toY) {

@@ -47,8 +47,8 @@ class IllegalConstructionSkill extends BaseSkill {
 
         let evictedCount = 0;
         affected.forEach(cell => {
-            if (board[cell.x][cell.y] === opponentColor) {
-                board[cell.x][cell.y] = EMPTY;
+            // Squatters can't be evicted
+            if (board[cell.x][cell.y] === opponentColor && removeStone(cell.x, cell.y)) {
                 evictedCount++;
             }
             
@@ -70,18 +70,7 @@ class IllegalConstructionSkill extends BaseSkill {
             });
         });
 
-        const playerLabel = (typeof getPlayerLabel === 'function' ? getPlayerLabel(p) : (p === 1 ? 'Black' : 'White'));
-        const col = String.fromCharCode(65 + targetX);
-        const row = (typeof BOARD_SIZE !== 'undefined' ? BOARD_SIZE : 19) - targetY;
-        
-        let logMsg = `${playerLabel} established an Illegal Construction Zone at ${col}${row}!`;
-        if (evictedCount > 0) {
-            logMsg += ` (Evicted ${evictedCount} enemy stones)`;
-        }
-
-        if (typeof addLog === 'function') {
-            addLog(logMsg, 'system');
-        }
+        logSkill(p, this, [{ x: targetX, y: targetY }], evictedCount > 0 ? t('logEvicted', { count: evictedCount }) : '');
 
         if (typeof playSkillSound === 'function') {
             playSkillSound('impact');

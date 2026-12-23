@@ -1,8 +1,8 @@
 class GamblerSkill extends BaseSkill {
     constructor(tier = SkillTier.TIER1) {
         const id = `gambler_${tier}`;
-        const tierName = `tier${tier}`;
         super(id, 'skillGambler', 'skillGamblerDesc', tier);
+        this.isInteractive = true; // The caster picks a card; the result is synced separately
     }
 
     getTotalSteps() {

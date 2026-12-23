@@ -7,6 +7,10 @@ When adding a NEW skill to the Super Go project, you MUST follow these 6 steps t
 3.  **Loading**: Add a `<script src="skills/{SkillName}.js"></script>` tag to `index.html` BEFORE `SkillManager.js`.
 4.  **Internationalization**: Add the `nameKey` and `descKey` to both `en` and `zh` objects in `i18n.js`.
 5.  **Metadata**: Add an entry to the `skillMeta` object in `game.js` with `icon`, `nameKey`, `descKey`, and `tier`.
-6.  **Instruction Messages**: Add an entry to the `stepMsgs` object inside `updateSkillUI()` in `game.js` to provide user guidance when the skill is active.
+6.  **Instruction Messages**: Add an entry to the `stepMsgs` object in `game.js` (one i18n key per step) to provide user guidance when the skill is active.
+
+Never write to `board` or `captures` directly in a skill. Use the functions in `rules.js` (`placeStone`, `removeStone`, `destroyStones`, `swapCells`, ...): they keep Squatters immune, trap stones in sync and prisoner counts correct. For common shapes, extend `DustStoneAreaSkill`, `MultiPlacementSkill` or `GiantStoneSkill`.
+
+Run `npm test` afterwards: it checks these steps for every registered skill and plays random online games to verify that both players stay in sync.
 
 FAILURE TO COMPLY WITH ALL 6 STEPS WILL RESULT IN A BROKEN UI FOR THE NEW SKILL.

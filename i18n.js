@@ -43,6 +43,14 @@ const translations = {
         room: 'Room',
         invalidCode: 'Please enter a valid 5-digit code',
         modeMismatch: 'Mode mismatch',
+        roomNotFound: 'Room not found',
+        roomFull: 'Room is full',
+        connectionLost: 'Connection Lost',
+        connectionLostDetail: 'The connection to the server was lost.',
+        rematchWaiting: 'Waiting for your opponent to accept…',
+        rematchRequested: 'Your opponent wants to play again!',
+        scoreWaiting: 'You accepted the score. Waiting for your opponent…',
+        scoreOpponentAccepted: 'Your opponent has accepted this score.',
         langToggle: '中文',
         pts: 'pts',
         skills: 'Skills',
@@ -96,6 +104,12 @@ const translations = {
         skillIllegalConstructionStep1: 'Click top-left corner of 2x2 area to mark as Illegal Construction',
         skillUsed: 'Skill successful! Place your stone.',
         skillActive: 'Click an opponent stone to remove',
+        skillDustStoneMediumStep1: 'Click the top-left corner of the 2x2 area to clear',
+        skillDustStoneLargeStep1: 'Click the top-left corner of the 3x3 area to clear',
+        skillDustStoneGiantStep1: 'Click the top-left corner of the 4x4 area to clear',
+        skillDustStoneAnnihilationStep1: 'Click the top-left corner of the 5x5 area to clear',
+        skillSurpriseStep1: 'Click an empty spot to place the trap stone',
+        skillVoidStoneStep1: 'Click an empty spot to hide the Void Stone',
         skillCancelHint: 'Right-click or press Esc to cancel',
         tier1: 'Tier 1',
         tier2: 'Tier 2',
@@ -134,19 +148,19 @@ const translations = {
         skillTripleSalvoStep1: 'Click the start of the 3-stone salvo',
         skillTripleSalvoStep2: 'Click the end of the salvo (2 cells away)',
         skillBlindfold: 'Blindfold',
-        skillBlindfoldDesc: 'Create a 3x3 fog for 5 turns. Overlapping moves skip turn.',
-        skillBlindfoldStep1: 'Click top-left of 2x2 fog area',
+        skillBlindfoldDesc: 'Create a 3x3 fog for 2 opponent turns. Overlapping moves skip turn.',
+        skillBlindfoldStep1: 'Click top-left of 3x3 fog area',
         skillMirage: 'Mirage',
-        skillMirageDesc: 'Create a 5x5 fog for 5 turns. Overlapping moves cause a skipped turn.',
+        skillMirageDesc: 'Create a 5x5 fog for 2 opponent turns. Overlapping moves cause a skipped turn.',
         skillMirageStep1: 'Click top-left of 5x5 fog area',
         skillDeepMist: 'Deep Mist',
-        skillDeepMistDesc: 'Create an 8x8 fog for 6 turns. Overlapping moves cause a skipped turn.',
+        skillDeepMistDesc: 'Create an 8x8 fog for 2 opponent turns. Overlapping moves cause a skipped turn.',
         skillDeepMistStep1: 'Click top-left of 8x8 fog area',
         skillVoidRealm: 'Void Realm',
-        skillVoidRealmDesc: 'Create a massive 12x12 fog for 8 turns. Overlapping moves cause a skipped turn.',
+        skillVoidRealmDesc: 'Create a massive 12x12 fog for 2 opponent turns. Overlapping moves cause a skipped turn.',
         skillVoidRealmStep1: 'Click top-left of 12x12 fog area',
         skillEternalNight: 'Eternal Night',
-        skillEternalNightDesc: 'Covers the entire board in fog for 5 turns.',
+        skillEternalNightDesc: 'Covers the entire board in fog for 2 opponent turns.',
         skillEternalNightStep1: 'Click anywhere to cast Eternal Night',
         skillDibs: 'Dibs!',
         skillDibsDesc: 'Crush opponents with a 2x2 giant stone. Acts as a single 4-liberty unit.',
@@ -165,6 +179,17 @@ const translations = {
         logWhitePlaced: 'White placed at {col}{row}',
         logBlackPassed: 'Black passed',
         logWhitePassed: 'White passed',
+        logCaptured: ' (captured {count})',
+        logSkillAt: '{player} used {skill} at {pos}',
+        logCrushed: ' (crushed {count})',
+        logEvicted: ' (evicted {count})',
+        logAdhd: '{player} plays one extra stone this turn; the opponent gets one next turn',
+        logFogPenalty: '{player} played into a stone hidden by fog and lost the turn',
+        logVoidTriggered: '{player} stepped on {owner}\'s Void Stone at {pos} and lost the turn',
+        logVoidSelfDestructed: ' (the Void Stone had no liberties and vanished)',
+        extraMoveTriggered: '{player} gets to place another stone',
+        surpriseExploded: '💥 Surprise! The trap stone exploded!',
+        skillTriggered: '{skill} triggered!',
         logSkillUsed: '{player} used skill: {skill}',
         logSkillImpact: 'Outcome: {outcome}',
         logInvalidMove: '{player} attempted invalid move at {col}{row}',
@@ -183,6 +208,7 @@ const translations = {
         usedLabel: '{player} used: {skill}',
         skillHandLimitWarning: '⚠️ Hand full! Use 1 skill this turn or the oldest will be dropped!',
         skillDropped: '♻️ {player}\'s oldest skill ({skill}) was dropped due to hand limit.',
+        skillDroppedGeneric: '♻️ {player}\'s oldest skill was dropped due to hand limit.',
         drewGenericLabel: '{player} drew a skill',
         turnLabel: 'Turn',
         confirmPass: 'Are you sure you want to pass? If your opponent also passes, the game will end.',
@@ -246,6 +272,14 @@ const translations = {
         room: '房间',
         invalidCode: '请输入有效的5位数字代码',
         modeMismatch: '模式不匹配',
+        roomNotFound: '房间不存在',
+        roomFull: '房间已满',
+        connectionLost: '连接已断开',
+        connectionLostDetail: '与服务器的连接已断开。',
+        rematchWaiting: '等待对手同意再来一局…',
+        rematchRequested: '对手想再来一局！',
+        scoreWaiting: '你已确认得分，等待对手确认…',
+        scoreOpponentAccepted: '对手已确认当前得分。',
         langToggle: 'EN',
         pts: '目',
         skills: '技能',
@@ -299,6 +333,12 @@ const translations = {
         skillIllegalConstructionStep1: '点击 2x2 区域的左上角以标记为违章建筑区',
         skillUsed: '成功施展技能！请落子',
         skillActive: '点击一颗对方棋子移除',
+        skillDustStoneMediumStep1: '点击要清空的 2x2 区域的左上角',
+        skillDustStoneLargeStep1: '点击要清空的 3x3 区域的左上角',
+        skillDustStoneGiantStep1: '点击要清空的 4x4 区域的左上角',
+        skillDustStoneAnnihilationStep1: '点击要清空的 5x5 区域的左上角',
+        skillSurpriseStep1: '点击一个空位落下陷阱棋子',
+        skillVoidStoneStep1: '点击一个空位藏下虚无之子',
         skillCancelHint: '右键点击或按Esc取消',
         tier1: '一阶',
         tier2: '二阶',
@@ -337,19 +377,19 @@ const translations = {
         skillTripleSalvoStep1: '点击三连发起始位置',
         skillTripleSalvoStep2: '点击直线的末尾（间隔 2 格）',
         skillBlindfold: '遮眼法',
-        skillBlindfoldDesc: '3x3 区域迷雾 5 回合。落子重叠则强制跳过回合。',
-        skillBlindfoldStep1: '点击 2x2 迷雾区域的左上角',
+        skillBlindfoldDesc: '3x3 区域迷雾，持续对手 2 回合。落子重叠则强制跳过回合。',
+        skillBlindfoldStep1: '点击 3x3 迷雾区域的左上角',
         skillMirage: '蜃气楼',
-        skillMirageDesc: '5x5 区域迷雾 5 回合。落子重叠则强制跳过回合。',
+        skillMirageDesc: '5x5 区域迷雾，持续对手 2 回合。落子重叠则强制跳过回合。',
         skillMirageStep1: '点击 5x5 迷雾区域的左上角',
         skillDeepMist: '大雾弥漫',
-        skillDeepMistDesc: '使 8x8 区域进入迷雾状态，持续 6 回合。落子重叠则强制跳过回合。',
+        skillDeepMistDesc: '使 8x8 区域进入迷雾状态，持续对手 2 回合。落子重叠则强制跳过回合。',
         skillDeepMistStep1: '点击 8x8 迷雾区域的左上角',
         skillVoidRealm: '虚无领域',
-        skillVoidRealmDesc: '使巨大的 12x12 区域进入迷雾状态，持续 8 回合。落子重叠则强制跳过回合。',
+        skillVoidRealmDesc: '使巨大的 12x12 区域进入迷雾状态，持续对手 2 回合。落子重叠则强制跳过回合。',
         skillVoidRealmStep1: '点击 12x12 迷雾区域的左上角',
         skillEternalNight: '永恒黑夜',
-        skillEternalNightDesc: '使全屏（19x19区域）进入迷雾状态，持续 5 回合。',
+        skillEternalNightDesc: '使整个棋盘进入迷雾状态，持续对手 2 回合。',
         skillEternalNightStep1: '点击屏幕任意处施放永恒黑夜',
         skillDibs: '强行占座',
         skillDibsDesc: '降下 2x2 巨石，拥有 4 气，作为整体被提吃',
@@ -368,6 +408,17 @@ const translations = {
         logWhitePlaced: '白棋落子于 {col}{row}',
         logBlackPassed: '黑棋停一手',
         logWhitePassed: '白棋停一手',
+        logCaptured: '（提 {count} 子）',
+        logSkillAt: '{player}使用 {skill}：{pos}',
+        logCrushed: '（压掉 {count} 子）',
+        logEvicted: '（拆除 {count} 子）',
+        logAdhd: '{player}本回合可多落一子，对手下回合也可多落一子',
+        logFogPenalty: '{player}落子撞上迷雾中的棋子，失去本回合',
+        logVoidTriggered: '{player}在 {pos} 踩到了{owner}的虚无之子，失去本回合',
+        logVoidSelfDestructed: '（虚无之子无气，随即消失）',
+        extraMoveTriggered: '{player}可以再落一子',
+        surpriseExploded: '💥 惊喜！陷阱棋子爆炸了！',
+        skillTriggered: '{skill} 已触发！',
         logSkillUsed: '{player} 使用了技能：{skill}',
         logSkillImpact: '效果：{outcome}',
         logInvalidMove: '{player} 在 {col}{row} 的落子无效',
@@ -386,6 +437,7 @@ const translations = {
         usedLabel: '{player} 使用了：{skill}',
         skillHandLimitWarning: '⚠️ 手牌已满！请在本回合使用1个技能，否则最早的技能将被销毁！',
         skillDropped: '♻️ {player} 的最早技能 ({skill}) 因手牌上限而被丢弃。',
+        skillDroppedGeneric: '♻️ {player} 的最早技能因手牌上限而被丢弃。',
         drewGenericLabel: '{player} 抽到了一项技能',
         turnLabel: '回合',
         confirmPass: '确定要跳过这一手吗？如果对手也跳过，游戏将结束。',
@@ -410,8 +462,10 @@ const translations = {
     }
 };
 
-function t(key) {
-    return translations[window.currentLang][key] || translations['en'][key] || key;
+/** Looks up a text in the current language and fills in its {placeholders}. */
+function t(key, params = {}) {
+    const text = translations[window.currentLang][key] || translations['en'][key] || key;
+    return text.replace(/\{(\w+)\}/g, (placeholder, name) => (name in params ? params[name] : placeholder));
 }
 window.t = t;
 window.translations = translations;
@@ -428,14 +482,6 @@ function applyLanguage() {
         const key = el.getAttribute('data-i18n');
         if (translations[window.currentLang][key]) {
             el.textContent = translations[window.currentLang][key];
-        }
-    });
-
-    // Support for HTML translations (for modals with formatting)
-    document.querySelectorAll('[data-i18n-html]').forEach(el => {
-        const key = el.getAttribute('data-i18n-html');
-        if (translations[window.currentLang][key]) {
-            el.innerHTML = translations[window.currentLang][key];
         }
     });
 

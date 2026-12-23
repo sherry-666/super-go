@@ -70,6 +70,7 @@
             <div id="lobby-online" class="lobby-section hidden">
                 <button id="btn-host" class="btn lobby-btn" data-i18n="hostGame">Host Game</button>
                 <button id="btn-join-show" class="btn lobby-btn" data-i18n="joinGame">Join Game</button>
+                <div id="online-error" class="join-error hidden" data-i18n="connectionLostDetail">The connection to the server was lost.</div>
                 <button id="btn-online-back" class="btn lobby-btn-small" data-i18n="back">← Back</button>
             </div>
 
@@ -123,6 +124,16 @@
                     </div>
                 </div>
 
+                <!-- Takes the place of the controls while scoring -->
+                <div id="scoring-banner" class="scoring-banner hidden">
+                    <p><strong data-i18n="scoringPhase">Scoring Phase:</strong> <span data-i18n="scoringInstructions">Click on dead stone groups to remove them from the board.</span></p>
+                    <div class="scoring-controls">
+                        <button id="btn-accept-score" class="btn" data-i18n="acceptScore">Accept Score</button>
+                        <button id="btn-resume-game" class="btn" data-i18n="resumeGame">Resume Game</button>
+                    </div>
+                    <p id="scoring-status" class="status-note hidden"></p>
+                </div>
+
                 <div class="player-box white" id="player-white">
                     <div class="stone-icon white"></div>
                     <div class="player-details">
@@ -158,14 +169,6 @@
                     </select>
                 </div>
                 </div>
-            
-                <div id="scoring-banner" class="scoring-banner hidden">
-                    <p><strong data-i18n="scoringPhase">Scoring Phase:</strong> <span data-i18n="scoringInstructions">Click on dead stone groups to remove them from the board.</span></p>
-                    <div class="scoring-controls">
-                        <button id="btn-accept-score" class="btn" data-i18n="acceptScore">Accept Score</button>
-                        <button id="btn-resume-game" class="btn" data-i18n="resumeGame">Resume Game</button>
-                    </div>
-                </div>
             </div> <!-- end board-area -->
 
             <div class="bottom-panel">
@@ -197,6 +200,7 @@
             <div id="modal-score" class="modal-score-details">
                 <!-- Score breaks down dynamically injected here -->
             </div>
+            <p id="rematch-status" class="status-note hidden"></p>
             <div style="display: flex; gap: 10px; justify-content: center; margin-top: 15px;">
                 <button id="btn-play-again" class="btn" data-i18n="playAgain">Play Again</button>
                 <button id="btn-modal-return-lobby" class="btn" data-i18n="returnLobby">Lobby</button>
@@ -226,6 +230,7 @@
                 <h2 id="draw-modal-player" class="draw-modal-player">Black is drawing...</h2>
                 <div id="draw-modal-tier" class="draw-modal-tier" style="font-weight: 800; color: #ffd700; margin-bottom: 0.5rem; text-transform: uppercase; letter-spacing: 1px;">Tier 1 Selection</div>
                 <p id="draw-modal-subtitle" class="draw-modal-subtitle" data-i18n="skillDrawSubtitle">Pick 1 skill to add to your hand</p>
+                <div id="draw-timer" class="draw-timer hidden"></div>
             </div>
             <div id="draw-cards" class="draw-cards">
                 <!-- 3 skill cards injected here -->
@@ -270,8 +275,6 @@
             <div id="kohunter-pool" class="draw-cards" style="margin-top: 2rem;">
                 <!-- 2 skill cards injected here -->
             </div>
-            
-            <div id="kohunter-result-msg" class="gambler-result-msg hidden"></div>
         </div>
     </div>
 
@@ -279,7 +282,12 @@
     <script src="goscorer.js"></script>
     <script src="i18n.js"></script>
     <script src="skills/BaseSkill.js"></script>
-    <script src="skills/AdhdSkill.js"></script>    <script src="skills/DustStoneSkill.js"></script>
+    <script src="rules.js"></script>
+    <script src="skills/DustStoneAreaSkill.js"></script>
+    <script src="skills/MultiPlacementSkill.js"></script>
+    <script src="skills/GiantStoneSkill.js"></script>
+    <script src="skills/AdhdSkill.js"></script>
+    <script src="skills/DustStoneSkill.js"></script>
     <script src="skills/DustStoneMediumSkill.js"></script>
     <script src="skills/DustStoneLargeSkill.js"></script>
     <script src="skills/DustStoneGiantSkill.js"></script>

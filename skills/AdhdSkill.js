@@ -24,15 +24,9 @@ class AdhdSkill extends BaseSkill {
         // Opponent will get an extra move on their upcoming turn
         manager.activeEffects.extraMoves[opponentColor]++;
 
-        playSkillSound('buff');
-        if (typeof showSkillPopup === 'function') {
-            showSkillPopup(t('skillSuccessMsg'));
-        }
-
-        if (typeof addLog === 'function') {
-            const label = p === BLACK ? 'Black' : 'White';
-            addLog(`${label} gets ADHD! Both players gain 1 extra stone placement.`, p === BLACK ? 'black' : 'white');
-        }
+        playSkillSound('energy');
+        showSkillPopup(t('skillSuccessMsg'));
+        addLog(t('logAdhd', { player: getPlayerLabel(p) }), logTypeOf(p));
     }
 }
 
