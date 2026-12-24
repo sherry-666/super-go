@@ -47,6 +47,40 @@ test('resigning during the opponent\'s turn loses the game', async () => {
     both(clients, client => assert.match(client.text('#modal-score'), /^白棋/));
 });
 
+for (const [name, reach] of [
+    ['a move', async ({ black }) => black.clickBoard(2, 1)],
+    ['a skill', async clients => {
+        deal(clients, BLACK, 'dust_stone');
+        await clients.black.useSkill('dust_stone', [1, 1]);
+    }],
+    ['a move while the opponent is still picking a card', async clients => {
+        const { black, white } = clients;
+        both(clients, client => client.run('beginDrawRound(1)'));
+        black.click('#draw-cards .draw-card');
+        await waitFor(() => black.get('gamePhase') === 'playing' && !white.get('drawPending[BLACK]'), 'Black to pick');
+        black.clickBoard(2, 1);
+        assert.equal(white.get('gamePhase'), 'drawing');
+    }],
+]) {
+    test(`a capture race is over for both sides after ${name}`, async () => {
+        const clients = await startQuiet({ goal: 10 });
+        both(clients, client => {
+            client.setBoard(['. X .', 'X O .', '. X .']);
+            client.run('captures[BLACK] = 9; drawBoard()');
+        });
+        await reach(clients);
+        await waitFor(() => both(clients, client => client.isVisible('#game-over-modal')).every(Boolean), 'both results');
+        const [a, b] = both(clients, client => client.text('#modal-score'));
+        assert.equal(a, b);
+        assert.ok(!clients.white.isVisible('#skill-draw-modal'));
+        await inSync(clients);
+
+        both(clients, client => client.click('#btn-play-again'));
+        await waitFor(() => both(clients, client => client.get('gamePhase') === 'playing').every(Boolean), 'rematch');
+        assert.deepEqual(both(clients, client => client.get('captureGoal')), [10, 10]);
+    });
+}
+
 test('the opponent sees the visual effect of a skill too', async () => {
     const clients = await startQuiet();
     const { black, white } = clients;

@@ -101,3 +101,18 @@ for (const [seed, size, turns] of [[11, 9, 150], [22, 9, 150], [33, 13, 120], [4
         both(clients, client => client.close());
     });
 }
+
+for (const [seed, size, goal] of [[55, 9, 10], [66, 13, 20]]) {
+    test(`random race to ${goal} captures on ${size}×${size} ends the same on both sides (seed ${seed})`, async () => {
+        const clients = await startOnlineGame(server.url, { size, seed, goal });
+        const random = seededRandom(seed);
+        const skillIds = clients.black.get('Object.values(skillManager.skills).filter(s => s.isAvailableOnBoard(BOARD_SIZE)).map(s => s.id)');
+        for (let i = 0; i < 300 && clients.black.get('gamePhase') !== 'finished'; i++) await playRandomTurn(clients, random, skillIds);
+        await waitFor(() => both(clients, client => client.isVisible('#game-over-modal')).every(Boolean), 'both results');
+        const [a, b] = both(clients, client => client.text('#modal-score'));
+        assert.equal(a, b);
+        const captures = clients.black.get('Object.values(captures)');
+        assert.ok(Math.max(...captures) >= goal && captures[0] !== captures[1]);
+        both(clients, client => client.close());
+    });
+}

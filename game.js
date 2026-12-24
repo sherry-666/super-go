@@ -1,6 +1,7 @@
 window.BOARD_SIZE = 19;
 let selectedBoardSize = 19;
 let selectedTimerSeconds = 60; // 60s default; null = unlimited
+let selectedCaptureGoal = 0;
 let cellSize = 0;
 let padding = 28; // Set together with cellSize in drawBoard()
 
@@ -147,6 +148,8 @@ let markedDead = Array(window.BOARD_SIZE).fill(null).map(() => Array(window.BOAR
 let territoryMap = Array(window.BOARD_SIZE).fill(null).map(() => Array(window.BOARD_SIZE).fill(null));
 let currentPlayer = 1; // BLACK
 let captures = { 1: 0, 2: 0 };
+let captureGoal = 0; // The first to take this many prisoners wins. 0 = classic game, decided by points
+let isCaptureRaceTied = false; // Both reached the goal at once, so the next one to lead wins
 let history = [];
 let consecutivePasses = 0;
 let showingTerritory = false;
@@ -210,6 +213,10 @@ document.getElementById('timer-select').addEventListener('change', (e) => {
     selectedTimerSeconds = val === 0 ? null : val;
 });
 
+document.getElementById('goal-select').addEventListener('change', (e) => {
+    selectedCaptureGoal = parseInt(e.target.value, 10);
+});
+
 // ====================== Move Timer ======================
 /** The clock only runs once the player to move has nothing left to pick. */
 function isClockRunning() {
@@ -267,14 +274,62 @@ function updateTimerDisplay() {
 }
 
 // ====================== Game End ======================
-/** Ends the game for good: nothing but a new game gets the board moving again. */
-function finishGame(titleKey, contentHtml) {
+/**
+ * Ends the game for good: nothing but a new game gets the board moving again.
+ * With a `delay` in ms, the result only covers the board after that.
+ */
+function finishGame(titleKey, contentHtml, delay = 0) {
     gamePhase = 'finished';
     clearMoveTimer();
     closeAllModals();
     skillManager.cancelActiveSkill();
     updateSkillUI();
-    showModal(titleKey, contentHtml);
+    if (delay === 0) {
+        showModal(titleKey, contentHtml);
+        return;
+    }
+    const epoch = gameEpoch;
+    setTimeout(() => {
+        if (epoch === gameEpoch) showModal(titleKey, contentHtml);
+    }, delay);
+}
+
+/** In a capture race, ends the game once a player has taken enough prisoners. Returns whether it is over. */
+function checkCaptureGoal() {
+    if (captureGoal === 0 || gamePhase === 'finished') return gamePhase === 'finished';
+    if (Math.max(captures[BLACK], captures[WHITE]) < captureGoal) return false;
+
+    // Clearing an area can take both players past the goal at once
+    if (captures[BLACK] === captures[WHITE]) {
+        if (!isCaptureRaceTied) {
+            isCaptureRaceTied = true;
+            announce(t('captureRaceTied'));
+        }
+        return false;
+    }
+    finishCaptureRace('winsByCaptures');
+    return true;
+}
+
+/** Ends a capture race in favour of whoever has more prisoners. */
+function finishCaptureRace(winKey) {
+    const lead = captures[BLACK] - captures[WHITE];
+    const winner = getPlayerLabel(lead > 0 ? BLACK : WHITE);
+    const result = lead === 0 ? t('captureRaceDraw') : t(winKey, { winner, goal: captureGoal });
+    addLog(result, 'system');
+    // Give the players a moment to see the stones that decided it come off the board
+    finishGame('gameOver', `
+        <p><strong>${t('black')}:</strong> ${t('captures')} ${captures[BLACK]}</p>
+        <p><strong>${t('white')}:</strong> ${t('captures')} ${captures[WHITE]}</p>
+        <div style="height: 15px;"></div>
+        <p style="text-align: center; color: var(--board-color);"><strong>${result}</strong></p>
+    `, Math.max(700, remainingEffectsTime()));
+}
+
+/** Tells both the players and the log. */
+function announce(text) {
+    addLog(text, 'system');
+    showSkillPopup(text);
 }
 
 function applyTimeout(loser) {
@@ -305,6 +360,7 @@ document.getElementById('btn-play-local').addEventListener('click', () => {
     myColor = null;
     window.BOARD_SIZE = selectedBoardSize;
     moveTimerSeconds = selectedTimerSeconds;
+    captureGoal = selectedCaptureGoal;
     document.getElementById('lobby').classList.add('hidden');
     document.getElementById('game-container').classList.remove('hidden');
     document.getElementById('online-indicator').classList.add('hidden');
@@ -402,7 +458,7 @@ function connectAndHost() {
     const timerSeconds = selectedTimerSeconds === null ? 0 : selectedTimerSeconds;
     console.log(`Hosting game... Test Mode: ${isTestMode}, Board: ${selectedBoardSize}x${selectedBoardSize}, Timer: ${timerSeconds}s`);
     connectWS(() => {
-        wsSend('host', { isTestMode, boardSize: selectedBoardSize, timerSeconds });
+        wsSend('host', { isTestMode, boardSize: selectedBoardSize, timerSeconds, captureGoal: selectedCaptureGoal });
     });
 }
 
@@ -452,6 +508,7 @@ async function handleServerMessage(msg) {
             myColor = data.color;
             window.BOARD_SIZE = data.boardSize;
             moveTimerSeconds = data.timerSeconds === 0 ? null : data.timerSeconds;
+            captureGoal = data.captureGoal;
             document.getElementById('lobby').classList.add('hidden');
             document.getElementById('game-container').classList.remove('hidden');
 
@@ -581,6 +638,7 @@ function initGame(onlineIsTestMode = null, onlineFirstDrawAt = null) {
     territoryMap = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
     currentPlayer = BLACK;
     captures = { [BLACK]: 0, [WHITE]: 0 };
+    isCaptureRaceTied = false;
     history = [];
     consecutivePasses = 0;
     showingTerritory = false;
@@ -636,6 +694,10 @@ function initGame(onlineIsTestMode = null, onlineFirstDrawAt = null) {
         box.classList.remove('success', 'highlight');
     }
     
+    // Territory doesn't count in a capture race
+    document.getElementById('btn-territory').classList.toggle('hidden', captureGoal > 0);
+    if (captureGoal > 0) announce(t('captureRaceStart', { goal: captureGoal }));
+
     // Start animation loop if not already running
     if (!window.animationLoopId) {
         animate();
@@ -1359,6 +1421,7 @@ function switchTurn({ isPass = false } = {}) {
 function continueGame() {
     drawBoard();
     updateUI();
+    if (checkCaptureGoal()) return;
     checkDrawRound();
     startMoveTimer();
 }
@@ -1465,6 +1528,7 @@ function finishSkill(endsTurn, x = null, y = null) {
     } else {
         drawBoard();
         updateUI();
+        checkCaptureGoal();
     }
 }
 
@@ -1497,7 +1561,10 @@ function applyPass({ isFogPenalty = false } = {}) {
     consecutivePasses = isFogPenalty ? 0 : consecutivePasses + 1;
     switchTurn({ isPass: true });
 
-    if (consecutivePasses >= 2) {
+    if (consecutivePasses >= 2 && captureGoal > 0) {
+        updateUI();
+        finishCaptureRace('winsByMoreCaptures');
+    } else if (consecutivePasses >= 2) {
         enterScoring();
     } else {
         drawBoard();
@@ -1979,6 +2046,9 @@ function updateUI() {
     
     document.getElementById('black-captures').innerText = captures[BLACK];
     document.getElementById('white-captures').innerText = captures[WHITE];
+    document.querySelectorAll('.capture-goal').forEach(el => {
+        el.textContent = captureGoal > 0 ? ` / ${captureGoal}` : '';
+    });
     
     // Update turn counter
     const turnEl = document.getElementById('current-turn');
@@ -2485,7 +2555,7 @@ function showGamblerModal(player, tier) {
 // ====================== Button Event Listeners ======================
 document.getElementById('btn-pass').addEventListener('click', () => {
     if (!canAct()) return;
-    showConfirm('pass', ['confirmPass'], () => {
+    showConfirm('pass', [captureGoal > 0 ? 'confirmPassRace' : 'confirmPass'], () => {
         if (!canAct()) return;
         if (gameMode === 'online') {
             wsSend('pass', {});

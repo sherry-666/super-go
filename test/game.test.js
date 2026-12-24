@@ -546,3 +546,105 @@ describe('visual effects', () => {
         assert.equal(runningEffects(), 0);
     });
 });
+
+describe('capture race', () => {
+    beforeEach(() => game.startLocalGame({ goal: 10 }));
+    const setCaptures = (black, white) => game.run(`captures = { 1: ${black}, 2: ${white} }; updateUI()`);
+    const result = async () => {
+        await waitFor(() => game.isVisible('#game-over-modal'), 'result');
+        return game.text('#modal-score');
+    };
+
+    test('shows the goal next to the captures', () => {
+        assert.match(game.text('#player-black .captures'), /0 \/ 10$/);
+        assert.ok(!game.isVisible('#btn-territory'));
+        assert.ok(game.log().some(line => line.includes('10')));
+        game.startLocalGame();
+        assert.match(game.text('#player-black .captures'), /0$/);
+        assert.ok(game.isVisible('#btn-territory'));
+    });
+
+    test('is won by the move that reaches the goal', async () => {
+        game.setBoard(['. X .', 'X O .', '. X .']);
+        setCaptures(8, 9);
+        game.clickBoard(2, 1);
+        assert.equal(game.get('gamePhase'), 'playing'); // Only the ninth
+        game.setBoard(['. X .', 'X O .', '. X .']);
+        game.run('currentPlayer = BLACK; board[2][1] = EMPTY; nextDrawAt = 0');
+        game.clickBoard(2, 1);
+        assert.equal(game.get('gamePhase'), 'finished'); // No draw round any more
+        assert.ok(!game.isVisible('#game-over-modal')); // The board stays in view for a moment
+        assert.match(await result(), new RegExp(game.get("t('winsByCaptures', { winner: t('black'), goal: 10 })")));
+        game.clickBoard(5, 5);
+        assert.equal(game.stone(5, 5), 0);
+    });
+
+    test('is won in the middle of a turn by a skill', async () => {
+        game.setBoard(['O . .']);
+        setCaptures(9, 0);
+        game.give(BLACK, 'dust_stone');
+        await game.useSkill('dust_stone', [0, 0]);
+        assert.equal(game.get('gamePhase'), 'finished');
+        await result();
+    });
+
+    test('stones a player blows up themselves count for the opponent', async () => {
+        game.setBoard(['X O .']);
+        setCaptures(0, 9);
+        game.give(BLACK, 'dust_stone_medium');
+        await game.useSkill('dust_stone_medium', [0, 0]);
+        assert.match(await result(), new RegExp(game.get("t('white')") + '.*' + game.get("t('winsByCaptures', { winner: '', goal: 10 })")));
+    });
+
+    test('goes on after a tie until someone leads', async () => {
+        game.setBoard(['O X X', 'O O X', '. . .']);
+        setCaptures(8, 8);
+        game.give(BLACK, 'dust_stone_large');
+        await game.useSkill('dust_stone_large', [0, 0]);
+        assert.deepEqual(game.get('captures'), { 1: 11, 2: 11 });
+        assert.equal(game.get('gamePhase'), 'playing');
+        assert.ok(game.log().includes(game.get("t('captureRaceTied')")));
+        game.setBoard(['X . .', 'O . .']);
+        game.run('currentPlayer = BLACK');
+        game.clickBoard(1, 1);
+        assert.equal(game.log().filter(line => line === game.get("t('captureRaceTied')")).length, 1);
+        game.clickBoard(1, 0);
+        assert.equal(game.get('gamePhase'), 'finished');
+        await result();
+    });
+
+    for (const [black, white, key, winner] of [[4, 2, 'winsByMoreCaptures', 'black'], [2, 4, 'winsByMoreCaptures', 'white'], [3, 3, 'captureRaceDraw', '']]) {
+        test(`two passes at ${black}:${white} end it without scoring`, async () => {
+            setCaptures(black, white);
+            game.click('#btn-pass');
+            assert.equal(game.text('#confirm-modal-body'), game.get("t('confirmPassRace')"));
+            game.confirm();
+            game.click('#btn-pass');
+            game.confirm();
+            assert.equal(game.get('gamePhase'), 'finished');
+            assert.ok((await result()).includes(game.get(`t('${key}', { winner: '${winner}' && t('${winner}') })`)));
+        });
+    }
+
+    test('the goal stays the same when playing again, and a stale result never shows up', async () => {
+        setCaptures(10, 0);
+        game.run('continueGame()');
+        game.run('returnToLobby()');
+        game.click('#btn-play-local');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        assert.ok(!game.isVisible('#game-over-modal'));
+        setCaptures(10, 0);
+        game.run('continueGame()');
+        await result();
+        game.click('#btn-play-again');
+        assert.equal(game.get('captureGoal'), 10);
+        assert.deepEqual(game.get('captures'), { 1: 0, 2: 0 });
+    });
+
+    test('a classic game never ends by captures', () => {
+        game.startLocalGame();
+        setCaptures(200, 0);
+        game.clickBoard(0, 0);
+        assert.equal(game.get('gamePhase'), 'playing');
+    });
+});

@@ -48,6 +48,17 @@
                 </div>
 
                 <div class="lobby-setting-row">
+                    <span class="lobby-setting-label" data-i18n="goalLabel">Win Condition</span>
+                    <select id="goal-select" class="lobby-select">
+                        <option value="0" selected data-i18n="goalPoints">Most points (classic)</option>
+                        <option value="10" data-i18n="goalCapture10">First to capture 10 (for 9×9)</option>
+                        <option value="20" data-i18n="goalCapture20">First to capture 20 (for 13×13)</option>
+                        <option value="30" data-i18n="goalCapture30">First to capture 30 (for 19×19)</option>
+                        <option value="50" data-i18n="goalCapture50">First to capture 50</option>
+                    </select>
+                </div>
+
+                <div class="lobby-setting-row">
                     <span class="lobby-setting-label" data-i18n="timerLabel">Per-Move Timer</span>
                     <select id="timer-select" class="lobby-select">
                         <option value="30" data-i18n="timer30s">30 seconds</option>
@@ -111,7 +122,7 @@
                     <div class="stone-icon black"></div>
                     <div class="player-details">
                         <h2 data-i18n="black">Black</h2>
-                        <span class="captures"><span data-i18n="captures">Captures</span>: <strong id="black-captures">0</strong></span>
+                        <span class="captures"><span data-i18n="captures">Captures</span>: <strong id="black-captures">0</strong><span class="capture-goal"></span></span>
                     </div>
                 </div>
                 
@@ -138,7 +149,7 @@
                     <div class="stone-icon white"></div>
                     <div class="player-details">
                         <h2 data-i18n="white">White</h2>
-                        <span class="captures"><span data-i18n="captures">Captures</span>: <strong id="white-captures">0</strong></span>
+                        <span class="captures"><span data-i18n="captures">Captures</span>: <strong id="white-captures">0</strong><span class="capture-goal"></span></span>
                     </div>
                 </div>
             </div>

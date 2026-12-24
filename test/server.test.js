@@ -74,21 +74,23 @@ test('survives an invalid WebSocket frame', async () => {
 });
 
 test('both players get the same settings and the same first draw turn', async () => {
-    const { host, guest } = await startRoom({ boardSize: 13, timerSeconds: 300, isTestMode: false });
+    const { host, guest } = await startRoom({ boardSize: 13, timerSeconds: 300, captureGoal: 20, isTestMode: false });
     const [a, b] = [(await host.next('start')).data, (await guest.next('start')).data];
     assert.equal(a.color, 1);
     assert.equal(b.color, 2);
     assert.deepEqual({ ...a, color: 0 }, { ...b, color: 0 });
     assert.equal(a.boardSize, 13);
     assert.equal(a.timerSeconds, 300);
+    assert.equal(a.captureGoal, 20);
     assert.ok(a.firstDrawAt >= 5 && a.firstDrawAt <= 15);
 });
 
 test('unknown room settings fall back to the defaults', async () => {
-    const { host } = await startRoom({ boardSize: 1000, timerSeconds: 'soon' });
+    const { host } = await startRoom({ boardSize: 1000, timerSeconds: 'soon', captureGoal: -1 });
     const { data } = await host.next('start');
     assert.equal(data.boardSize, 19);
     assert.equal(data.timerSeconds, 60);
+    assert.equal(data.captureGoal, 0);
 });
 
 test('refuses unknown rooms, full rooms and mismatched modes', async () => {

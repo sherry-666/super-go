@@ -132,17 +132,20 @@ class Client {
         this.click('#btn-confirm-yes');
     }
 
-    startLocalGame({ size = 9, timer = 0 } = {}) {
+    startLocalGame({ size = 9, timer = 0, goal = 0 } = {}) {
         this.run('returnToLobby()');
         this.click(`.board-size-btn[data-size="${size}"]`);
-        this.selectTimer(timer);
+        this.select('#timer-select', timer);
+        this.select('#goal-select', goal);
         this.click('#btn-play-local');
         this.run('nextDrawAt = Infinity'); // No draw rounds unless a test asks for one
     }
 
-    selectTimer(seconds) {
-        const select = this.$('#timer-select');
-        select.value = String(seconds);
+    /** Picks an option of a dropdown, which has to exist. */
+    select(selector, value) {
+        const select = this.$(selector);
+        select.value = String(value);
+        assert.equal(select.value, String(value));
         select.dispatchEvent(new this.window.Event('change'));
     }
 
@@ -203,7 +206,7 @@ function stubBrowser(window) {
 }
 
 /** Hosts and joins a game. Returns both clients; the host plays Black. */
-async function startOnlineGame(url, { size = 9, timer = 0, testMode = false, seed = 1 } = {}) {
+async function startOnlineGame(url, { size = 9, timer = 0, goal = 0, testMode = false, seed = 1 } = {}) {
     const [black, white] = await Promise.all([Client.open(url, { seed }), Client.open(url, { seed: seed + 1 })]);
     [black, white].forEach(client => {
         client.$('#test-mode-toggle').checked = testMode;
@@ -211,7 +214,8 @@ async function startOnlineGame(url, { size = 9, timer = 0, testMode = false, see
     });
 
     black.run(`selectedBoardSize = ${size}`);
-    black.selectTimer(timer);
+    black.select('#timer-select', timer);
+    black.select('#goal-select', goal);
     black.click('#btn-host');
     const code = await waitFor(() => /^\d{5}$/.exec(black.text('#game-code'))?.[0], 'room code');
 

@@ -27,6 +27,7 @@ const rooms = new Map();
 
 const BOARD_SIZES = [9, 13, 19];
 const TIMER_OPTIONS = [0, 30, 60, 300]; // seconds; 0 = unlimited
+const CAPTURE_GOALS = [0, 10, 20, 30, 50]; // prisoners needed to win; 0 = decided by points
 
 function generateCode() {
     let code;
@@ -94,6 +95,7 @@ function startGame(room) {
         isTestMode: room.isTestMode,
         boardSize: room.boardSize,
         timerSeconds: room.timerSeconds,
+        captureGoal: room.captureGoal,
         firstDrawAt: 5 + Math.floor(Math.random() * 11), // turn 5-15
     };
     // Host is BLACK (1), Guest is WHITE (2)
@@ -110,12 +112,13 @@ function handleHost(ws, data) {
         isTestMode: !!data.isTestMode,
         boardSize: BOARD_SIZES.includes(data.boardSize) ? data.boardSize : 19,
         timerSeconds: TIMER_OPTIONS.includes(data.timerSeconds) ? data.timerSeconds : 60,
+        captureGoal: CAPTURE_GOALS.includes(data.captureGoal) ? data.captureGoal : 0,
     };
     rooms.set(code, room);
     ws._roomCode = code;
     ws._role = 'host';
     send(ws, 'hosted', { code });
-    console.log(`Room ${code} created (Test Mode: ${room.isTestMode}, Board: ${room.boardSize}x${room.boardSize}, Timer: ${room.timerSeconds}s)`);
+    console.log(`Room ${code} created (Test Mode: ${room.isTestMode}, Board: ${room.boardSize}x${room.boardSize}, Timer: ${room.timerSeconds}s, Capture goal: ${room.captureGoal})`);
 }
 
 function handleJoin(ws, data) {
@@ -139,7 +142,7 @@ function handleJoin(ws, data) {
     ws._roomCode = code;
     ws._role = 'guest';
     startGame(room);
-    console.log(`Room ${code}: game started (Test Mode: ${room.isTestMode}, Board: ${room.boardSize}x${room.boardSize}, Timer: ${room.timerSeconds}s)`);
+    console.log(`Room ${code}: game started (Test Mode: ${room.isTestMode}, Board: ${room.boardSize}x${room.boardSize}, Timer: ${room.timerSeconds}s, Capture goal: ${room.captureGoal})`);
 }
 
 function handleInGame(ws, type, data) {

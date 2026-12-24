@@ -42,6 +42,11 @@ function drawVisualEffects(isUnderStones) {
     });
 }
 
+/** How long it takes until the last effect is over, in ms. */
+function remainingEffectsTime() {
+    return Math.max(0, ...visualEffects.map(effect => effect.start + effect.duration - performance.now()));
+}
+
 function clearVisualEffects() {
     visualEffects.length = 0;
     canvas.parentElement.getAnimations?.().forEach(animation => animation.cancel());
